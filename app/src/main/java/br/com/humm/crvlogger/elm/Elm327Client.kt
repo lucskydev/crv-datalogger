@@ -33,6 +33,10 @@ class Elm327Client(private val transporte: BluetoothTransport) {
     @Volatile
     var usarContagem = false
 
+    /** Durante a gravação, só registra no log de depuração o que for erro (o log não estoura em 1 h). */
+    @Volatile
+    var silencioso = false
+
     /** Chamado quando o Bluetooth cai no meio de uma troca. */
     @Volatile
     var aoQueda: (() -> Unit)? = null
@@ -42,7 +46,7 @@ class Elm327Client(private val transporte: BluetoothTransport) {
 
     private suspend fun enviarSemLock(cmd: String, timeoutMs: Long): Resposta {
         val t0 = SystemClock.elapsedRealtime()
-        DebugLog.log("TX", cmd)
+        if (!silencioso) DebugLog.log("TX", cmd)
         val bruto: String? = try {
             transporte.trocar(cmd, timeoutMs)
         } catch (e: IOException) {
@@ -53,6 +57,7 @@ class Elm327Client(private val transporte: BluetoothTransport) {
         }
         val dt = SystemClock.elapsedRealtime() - t0
         if (bruto == null) {
+            if (silencioso) DebugLog.log("TX", cmd)
             DebugLog.log("RX", "(sem resposta em $dt ms)")
             transporte.ressincronizar()
             return Resposta.Falha(ElmError.TIMEOUT, "", dt)
@@ -61,11 +66,12 @@ class Elm327Client(private val transporte: BluetoothTransport) {
             .split('\r', '\n')
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.equals(cmd, ignoreCase = true) }
-        DebugLog.log("RX", "${linhas.joinToString(" | ")} ($dt ms)")
-        for (l in linhas) {
-            val e = classificarLinha(l)
-            if (e != null) return Resposta.Falha(e, bruto, dt)
+        val erro = linhas.firstNotNullOfOrNull { classificarLinha(it) }
+        if (!silencioso || erro != null) {
+            if (silencioso) DebugLog.log("TX", cmd)
+            DebugLog.log("RX", "${linhas.joinToString(" | ")} ($dt ms)")
         }
+        if (erro != null) return Resposta.Falha(erro, bruto, dt)
         return Resposta.Ok(linhas.filter { !it.startsWith("SEARCHING", ignoreCase = true) }, bruto, dt)
     }
 
@@ -193,22 +199,23 @@ class Elm327Client(private val transporte: BluetoothTransport) {
     /** Lê 0100, 0120, 0140 e 0160 e junta os PIDs declarados pela ECU. */
     suspend fun descobrirSuportados(): Set<Int> {
         val res = LinkedHashSet<Int>()
-        for (base in listOf(0x00, 0x20, 0x40, 0x60)) {
-            val r = enviar("01" + hex2(base), 3000)
-            if (r !is Resposta.Ok) {
-                val erro = (r as? Resposta.Falha)?.erro
-                Stats.registrar(hex2(base), erro)
-                DebugLog.log("DESCOBERTA", "Sem mapa de PIDs em 01${hex2(base)} (${erro?.rotulo})")
-                continue
-            }
-            // Mais de uma ECU pode responder: junta os mapas de todas as respostas.
+        var base = 0x00
+        while (base <= 0x60) {
+            // A ECU 11 (motor) responde só a parte dos pedidos: repete e junta os mapas de todas as respostas.
             var achou = false
-            for (linha in r.linhas) {
-                val d = ResponseParser.mode01(listOf(linha), base) ?: continue
-                res.addAll(ResponseParser.suportados(base, d))
-                achou = true
+            for (tentativa in 1..8) {
+                val r = enviar("01" + hex2(base), 3000)
+                if (r !is Resposta.Ok) continue
+                for (linha in r.linhas) {
+                    val d = ResponseParser.mode01(listOf(linha), base) ?: continue
+                    res.addAll(ResponseParser.suportados(base, d))
+                    achou = true
+                }
             }
-            Stats.registrar(hex2(base), if (achou) null else ElmError.PARSE)
+            Stats.registrar(hex2(base), if (achou) null else ElmError.NO_DATA)
+            if (!achou) DebugLog.log("DESCOBERTA", "Sem mapa de PIDs em 01${hex2(base)}")
+            if ((base + 0x20) !in res) break
+            base += 0x20
         }
         DebugLog.log("DESCOBERTA", "PIDs declarados: " + res.sorted().joinToString(" ") { hex2(it) })
         return res

@@ -9,9 +9,11 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Toast
+import java.util.Locale
 import br.com.humm.crvlogger.AdaptadorInfo
 import br.com.humm.crvlogger.EstadoConexao
 import br.com.humm.crvlogger.R
@@ -41,8 +43,9 @@ class MainActivity : Activity() {
         b = ActivityMainBinding.inflate(layoutInflater)
         setContentView(b.root)
 
-        b.btnAbaConexao.setOnClickListener { mostrarAba(true) }
-        b.btnAbaDebug.setOnClickListener { mostrarAba(false) }
+        b.btnAbaConexao.setOnClickListener { mostrarAba(0) }
+        b.btnAbaGravacao.setOnClickListener { mostrarAba(1) }
+        b.btnAbaDebug.setOnClickListener { mostrarAba(2) }
 
         b.btnConectar.setOnClickListener {
             when (Session.estado.value) {
@@ -91,6 +94,10 @@ class MainActivity : Activity() {
             atualizarConsole()
         }
         b.btnExportar.setOnClickListener { exportar() }
+        b.btnGravar.setOnClickListener {
+            if (Session.gravando.value) Session.pararGravacao() else Session.iniciarGravacao()
+        }
+        b.btnCopiar.setOnClickListener { copiarGravacao() }
 
         ui.launch { Session.estado.collect { atualizarBotoes() } }
         ui.launch { Session.testeRodando.collect { atualizarBotoes() } }
@@ -99,6 +106,18 @@ class MainActivity : Activity() {
         ui.launch { Session.progresso.collect { b.tvProgresso.text = it } }
         ui.launch { Session.textoTeste.collect { b.tvTeste.text = it } }
         ui.launch { Session.mensagem.collect { toast(it) } }
+        ui.launch {
+            Session.gravando.collect {
+                atualizarBotoes()
+                atualizarGravacao()
+            }
+        }
+        ui.launch {
+            while (true) {
+                atualizarGravacao()
+                delay(1000)
+            }
+        }
         ui.launch {
             DebugLog.versao.collect {
                 atualizarConsole()
@@ -117,10 +136,12 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun mostrarAba(conexao: Boolean) {
-        b.painelConexao.visibility = if (conexao) View.VISIBLE else View.GONE
-        b.painelDebug.visibility = if (conexao) View.GONE else View.VISIBLE
-        if (!conexao) atualizarConsole()
+    private fun mostrarAba(aba: Int) {
+        b.painelConexao.visibility = if (aba == 0) View.VISIBLE else View.GONE
+        b.painelGravacao.visibility = if (aba == 1) View.VISIBLE else View.GONE
+        b.painelDebug.visibility = if (aba == 2) View.VISIBLE else View.GONE
+        if (aba == 2) atualizarConsole()
+        if (aba == 1) atualizarGravacao()
     }
 
     private fun carregarDispositivos() {
@@ -165,9 +186,12 @@ class MainActivity : Activity() {
             else -> "Aguarde..."
         }
         b.btnDesconectar.isEnabled = estado != EstadoConexao.DESCONECTADO
-        b.btnTeste.isEnabled = estado == EstadoConexao.ECU_RESPONDENDO
+        b.btnTeste.isEnabled = estado == EstadoConexao.ECU_RESPONDENDO && !Session.gravando.value
         b.btnTeste.text = if (teste) "Cancelar" else "Teste de velocidade"
-        b.btnDiagnostico.isEnabled = estado == EstadoConexao.ECU_RESPONDENDO && !teste
+        b.btnDiagnostico.isEnabled = estado == EstadoConexao.ECU_RESPONDENDO && !teste && !Session.gravando.value
+        val gravando = Session.gravando.value
+        b.btnGravar.isEnabled = gravando || (estado == EstadoConexao.ECU_RESPONDENDO && !teste)
+        b.btnGravar.text = if (gravando) "Parar gravação" else "Iniciar gravação"
         b.spDispositivos.isEnabled = estado == EstadoConexao.DESCONECTADO
     }
 
@@ -212,6 +236,52 @@ class MainActivity : Activity() {
         b.svConsole.post { b.svConsole.fullScroll(View.FOCUS_DOWN) }
     }
 
+    private fun tempo(seg: Double): String {
+        val s = seg.toInt()
+        return String.format(Locale.US, "%d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60)
+    }
+
+    private fun atualizarGravacao() {
+        val r = Session.resumoGravacao.value
+        val ultima = Session.ultimaGravacao
+        b.tvGravStatus.text = when {
+            Session.gravando.value -> String.format(
+                Locale.US, "GRAVANDO %s\n%d linhas, %d KB\n%.1f leituras/s, %d pedidos sem resposta",
+                tempo(r.segundos), r.linhas, r.bytes / 1024, r.leiturasPorSeg, r.semResposta,
+            )
+            ultima != null -> "Última gravação: ${ultima.name}"
+            else -> "Sem gravação. Conecte e toque em Iniciar."
+        }
+        val agora = SystemClock.elapsedRealtime()
+        val vals = Session.valores.value
+        val sb = StringBuilder()
+        for (d in PidDefinitions.todos) {
+            val l = vals[d.id] ?: continue
+            val idade = (agora - l.quandoMs) / 1000
+            val aviso = (if (l.suspeita) " suspeita" else "") + (if (idade > 5) " [${idade}s]" else "")
+            sb.append(String.format(Locale.US, "%-20s %8.2f %s%s\n", d.nome.take(20), l.valor, d.unidade, aviso))
+        }
+        b.tvValores.text = sb.toString().trimEnd()
+    }
+
+    private fun copiarGravacao() {
+        val dir = Session.ultimaGravacao
+        if (dir == null || !dir.exists()) {
+            toast("Ainda não há gravação.")
+            return
+        }
+        if (Session.gravando.value) {
+            toast("Pare a gravação antes de copiar.")
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQ_COPIA)
+            return
+        }
+        val d = Exportador.copiarGravacao(this, dir)
+        toast(if (d != null) "Copiado para Download/CRV-Logger/${d.name}" else "Não foi possível copiar.")
+    }
+
     private fun exportar() {
         if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQ_STORAGE)
@@ -223,9 +293,9 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_STORAGE) {
+        if (requestCode == REQ_STORAGE || requestCode == REQ_COPIA) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                exportar()
+                if (requestCode == REQ_STORAGE) exportar() else copiarGravacao()
             } else {
                 toast("Sem permissão de armazenamento, o log não pode ser salvo.")
             }
@@ -238,5 +308,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_STORAGE = 10
+        private const val REQ_COPIA = 11
     }
 }

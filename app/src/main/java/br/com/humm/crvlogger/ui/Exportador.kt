@@ -20,6 +20,26 @@ import java.util.Locale
 /** Grava o log de depuração em Download/CRV-Logger/ (exige a permissão de armazenamento no Android 6). */
 object Exportador {
 
+    /** Copia a pasta de uma gravação para Download/CRV-Logger/<pasta>/. */
+    fun copiarGravacao(ctx: Context, origem: File): File? {
+        return try {
+            val raiz = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "CRV-Logger")
+            val destino = File(raiz, origem.name)
+            if (!destino.exists() && !destino.mkdirs()) return null
+            val copias = ArrayList<String>()
+            origem.listFiles()?.forEach {
+                val d = File(destino, it.name)
+                it.copyTo(d, overwrite = true)
+                copias.add(d.path)
+            }
+            MediaScannerConnection.scanFile(ctx, copias.toTypedArray(), null, null)
+            destino
+        } catch (e: Exception) {
+            DebugLog.log("ERRO", "Copiar gravação: ${e.message}")
+            null
+        }
+    }
+
     fun exportar(ctx: Context): File? {
         return try {
             val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "CRV-Logger")
@@ -35,7 +55,7 @@ object Exportador {
         }
     }
 
-    private fun montar(ctx: Context): String {
+    fun montar(ctx: Context): String {
         val sb = StringBuilder()
         val versao = try {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName

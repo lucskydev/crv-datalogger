@@ -19,6 +19,20 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import android.os.SystemClock
+import br.com.humm.crvlogger.elm.ElmError
+import br.com.humm.crvlogger.pid.PidDef
+import br.com.humm.crvlogger.pid.PidDefinitions
+import br.com.humm.crvlogger.pid.PidScheduler
+import br.com.humm.crvlogger.record.MetaWriter
+import br.com.humm.crvlogger.record.Recorder
+import br.com.humm.crvlogger.ui.Exportador
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 enum class EstadoConexao(val rotulo: String) {
     DESCONECTADO("Desconectado"),
@@ -27,6 +41,17 @@ enum class EstadoConexao(val rotulo: String) {
     ECU_SEM_RESPOSTA("ECU sem resposta"),
     ECU_RESPONDENDO("ECU respondendo"),
 }
+
+/** Último valor lido de um PID durante a gravação. */
+class Leitura(val pid: PidDef, val valor: Double, val quandoMs: Long, val suspeita: Boolean)
+
+data class ResumoGravacao(
+    val segundos: Double = 0.0,
+    val linhas: Int = 0,
+    val bytes: Long = 0,
+    val leiturasPorSeg: Double = 0.0,
+    val semResposta: Int = 0,
+)
 
 data class AdaptadorInfo(
     val nome: String = "",
@@ -51,6 +76,16 @@ object Session {
     /** Última lista de PIDs declarados; continua disponível para exportar depois de desconectar. */
     @Volatile
     var ultimosSuportados: Set<Int> = emptySet()
+
+    val gravando = MutableStateFlow(false)
+    val valores = MutableStateFlow<Map<Int, Leitura>>(emptyMap())
+    val resumoGravacao = MutableStateFlow(ResumoGravacao())
+
+    @Volatile
+    var ultimaGravacao: File? = null
+    private var jobGravacao: Job? = null
+    private var gravador: Recorder? = null
+    private var appCtx: Context? = null
     val info = MutableStateFlow(AdaptadorInfo())
     val suportados = MutableStateFlow<Set<Int>>(emptySet())
     val testeRodando = MutableStateFlow(false)
@@ -71,6 +106,9 @@ object Session {
         if (prefs != null) return
         val p = ctx.applicationContext.getSharedPreferences("crv", Context.MODE_PRIVATE)
         prefs = p
+        appCtx = ctx.applicationContext
+        ultimaGravacao = File(ctx.filesDir, "gravacoes").listFiles()
+            ?.filter { it.isDirectory }?.maxByOrNull { it.name }
         textoTeste.value = p.getString("teste", "") ?: ""
     }
 
@@ -102,7 +140,7 @@ object Session {
     }
 
     fun tentarEcuNovamente() {
-        if (estado.value != EstadoConexao.ECU_SEM_RESPOSTA) return
+        if (estado.value != EstadoConexao.ECU_SEM_RESPOSTA || gravando.value) return
         jobConexao = escopo.launch {
             try {
                 abrirEcuEDescobrir()
@@ -117,7 +155,15 @@ object Session {
 
     private suspend fun abrirEcuEDescobrir() {
         estado.value = EstadoConexao.INICIALIZANDO
-        val r = cliente.abrirEcu()
+        var r = cliente.abrirEcu()
+        var tentativa = 1
+        while (!r.ok && tentativa < 3) {
+            // A primeira busca de protocolo às vezes falha logo depois de ligar a ignição.
+            DebugLog.log("AVISO", "ECU sem resposta (tentativa $tentativa de 3); tentando de novo")
+            delay(2500)
+            tentativa++
+            r = cliente.abrirEcu()
+        }
         if (!r.ok) {
             DebugLog.log("EVENTO", "ECU_SEM_RESPOSTA")
             estado.value = EstadoConexao.ECU_SEM_RESPOSTA
@@ -149,7 +195,7 @@ object Session {
     }
 
     fun executarTeste() {
-        if (estado.value != EstadoConexao.ECU_RESPONDENDO || testeRodando.value) return
+        if (estado.value != EstadoConexao.ECU_RESPONDENDO || testeRodando.value || gravando.value) return
         jobTeste = escopo.launch {
             testeRodando.value = true
             val anterior = cliente.usarContagem
@@ -170,8 +216,151 @@ object Session {
         }
     }
 
+    fun iniciarGravacao() {
+        val ctx = appCtx ?: return
+        if (estado.value != EstadoConexao.ECU_RESPONDENDO || testeRodando.value || gravando.value) return
+        val pids = PidDefinitions.selecionar(suportados.value)
+        if (pids.isEmpty()) {
+            mensagem.tryEmit("A ECU não declarou PIDs padrão.")
+            return
+        }
+        val base = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
+        val dir = File(File(ctx.filesDir, "gravacoes"), base)
+        val rec = try {
+            Recorder(dir, base) { SystemClock.elapsedRealtime() }
+        } catch (e: Exception) {
+            mensagem.tryEmit("Não foi possível criar os arquivos: ${e.message}")
+            return
+        }
+        gravador = rec
+        valores.value = emptyMap()
+        resumoGravacao.value = ResumoGravacao()
+        gravando.value = true
+        cliente.silencioso = true
+        DebugLog.log("REC", "Início: " + pids.joinToString(" ") { it.hex })
+        jobGravacao = escopo.launch {
+            val inicioReal = System.currentTimeMillis()
+            try {
+                laco(rec, pids)
+            } finally {
+                withContext(NonCancellable) { finalizar(ctx, rec, pids, inicioReal) }
+                cliente.silencioso = false
+                gravador = null
+                ultimaGravacao = dir
+                gravando.value = false
+            }
+        }
+    }
+
+    fun pararGravacao() {
+        jobGravacao?.cancel()
+    }
+
+    private suspend fun CoroutineScope.laco(rec: Recorder, pids: List<PidDef>) {
+        val inicio = SystemClock.elapsedRealtime()
+        val sched = PidScheduler(pids, inicio)
+        val atuais = HashMap<Int, Leitura>()
+        var ultimoFlush = inicio
+        var leiturasJanela = 0
+        var leituras = 0
+        var vazios = 0
+        var semResposta = 0
+        var ultimoLog = inicio
+        while (isActive) {
+            val agora = SystemClock.elapsedRealtime()
+            val pedido = sched.proximoPedido(agora)
+            if (pedido.isEmpty()) {
+                delay(500)
+                continue
+            }
+            val r = cliente.lerMulti(pedido.map { it.id }, 800)
+            val t = SystemClock.elapsedRealtime()
+            if (r.erro == ElmError.DISCONNECTED) break // tratarQueda() cuida do resto
+            if (r.dados.isEmpty()) {
+                semResposta++
+                vazios++
+                if (r.erro == ElmError.UNABLE_TO_CONNECT || vazios >= 25) {
+                    esperarEcu(rec)
+                    vazios = 0
+                }
+            } else {
+                vazios = 0
+                for (p in pedido) {
+                    val v = r.dados[p.id]?.let { p.decodeBytes(it) }
+                    if (v == null) {
+                        if (sched.falhou(p.id, t)) {
+                            rec.evento("PID_PAUSADO", "AUTO", p.hex)
+                            DebugLog.log("REC", "PID ${p.hex} sem resposta há muito tempo: pausado por 60 s")
+                        }
+                    } else {
+                        val susp = rec.leitura(p, v)
+                        sched.ok(p.id, t)
+                        atuais[p.id] = Leitura(p, v, t, susp)
+                        leituras++
+                        leiturasJanela++
+                    }
+                }
+            }
+            if (t - ultimoFlush >= 1000) {
+                withContext(Dispatchers.IO) { rec.flush() }
+                val janela = (t - ultimoFlush) / 1000.0
+                resumoGravacao.value = ResumoGravacao(
+                    (t - inicio) / 1000.0, rec.linhas, rec.tamanho(), leiturasJanela / janela, semResposta,
+                )
+                valores.value = atuais.toMap()
+                leiturasJanela = 0
+                ultimoFlush = t
+                if (t - ultimoLog >= 10_000) {
+                    DebugLog.log("REC", "t=${(t - inicio) / 1000}s linhas=${rec.linhas} leituras=$leituras sem_resposta=$semResposta")
+                    ultimoLog = t
+                }
+            }
+        }
+    }
+
+    /** ECU parou de responder: pausa a fila e tenta reabrir a cada 3 s. */
+    private suspend fun CoroutineScope.esperarEcu(rec: Recorder) {
+        rec.evento("ECU_SEM_RESPOSTA", "AUTO")
+        DebugLog.log("EVENTO", "ECU_SEM_RESPOSTA (gravação em espera)")
+        estado.value = EstadoConexao.ECU_SEM_RESPOSTA
+        while (isActive) {
+            delay(3000)
+            if (cliente.abrirEcu().ok) break
+        }
+        if (isActive) {
+            estado.value = EstadoConexao.ECU_RESPONDENDO
+            rec.evento("ECU_VOLTOU", "AUTO")
+            DebugLog.log("EVENTO", "ECU_VOLTOU")
+        }
+    }
+
+    private suspend fun finalizar(ctx: Context, rec: Recorder, pids: List<PidDef>, inicioReal: Long) =
+        withContext(Dispatchers.IO) {
+            val fimReal = System.currentTimeMillis()
+            rec.fechar()
+            try {
+                File(rec.dir, "${rec.base}_debug.log").writeText(Exportador.montar(ctx), Charsets.UTF_8)
+            } catch (e: Exception) {
+                DebugLog.log("ERRO", "debug.log: ${e.message}")
+            }
+            try {
+                val versao = try {
+                    ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "?"
+                } catch (e: Exception) {
+                    "?"
+                }
+                MetaWriter.gravar(
+                    rec.dir, rec.base, versao, inicioReal, fimReal, info.value,
+                    ultimosSuportados, pids, rec.resumo(), rec.linhas, textoTeste.value,
+                )
+            } catch (e: Exception) {
+                DebugLog.log("ERRO", "meta.json: ${e.message}")
+            }
+            DebugLog.log("REC", "Fim: ${rec.linhas} linhas em ${rec.dir.name}")
+        }
+
     fun executarDiagnostico() {
-        if (estado.value != EstadoConexao.ECU_RESPONDENDO || testeRodando.value) return
+        if (estado.value != EstadoConexao.ECU_RESPONDENDO || testeRodando.value || gravando.value) return
         jobTeste = escopo.launch {
             testeRodando.value = true
             try {
@@ -191,6 +380,7 @@ object Session {
     }
 
     fun desconectar() {
+        jobGravacao?.cancel()
         jobTeste?.cancel()
         jobTensao?.cancel()
         jobConexao?.cancel()
@@ -205,6 +395,7 @@ object Session {
         if (estado.value == EstadoConexao.DESCONECTADO) return
         Stats.registrarQuedaBt()
         DebugLog.log("EVENTO", "BT_CAIU")
+        gravador?.evento("BT_CAIU", "AUTO")
         mensagem.tryEmit("Bluetooth caiu. A reconexão automática só entra na versão 0.4.")
         desconectar()
     }

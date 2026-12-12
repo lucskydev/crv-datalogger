@@ -19,6 +19,13 @@
             android:text="Conexão" />
 
         <Button
+            android:id="@+id/btnAbaGravacao"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Gravação" />
+
+        <Button
             android:id="@+id/btnAbaDebug"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -125,6 +132,50 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:text="Diagnóstico de ECUs" />
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- Aba Gravação -->
+        <ScrollView
+            android:id="@+id/painelGravacao"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <TextView
+                    android:id="@+id/tvGravStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="@color/texto"
+                    android:textSize="16sp" />
+
+                <Button
+                    android:id="@+id/btnGravar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Iniciar gravação" />
+
+                <Button
+                    android:id="@+id/btnCopiar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Copiar última gravação para Download" />
+
+                <TextView
+                    android:id="@+id/tvValores"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:textColor="@color/texto"
+                    android:textSize="13sp"
+                    android:typeface="monospace" />
             </LinearLayout>
         </ScrollView>
 

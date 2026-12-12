@@ -45,3 +45,14 @@ Se o Bluetooth cair, o app volta para "Desconectado" e é preciso conectar de no
 - O diagnóstico de ECUs agora consulta cada ECU (11 e 1D) pelo endereço físico, com prazo fixo de 400 ms.
 - A descoberta de PIDs junta os mapas de todas as ECUs que respondem.
 - O teste de velocidade com vários PIDs não trata mais um PID sem resposta como falha do pedido inteiro.
+
+## 0.2.0
+
+- Aba **Gravação**: Iniciar/Parar, valores atuais com idade e contadores. Os arquivos ficam no armazenamento
+  interno do app e o botão **Copiar última gravação para Download** leva a pasta para `Download/CRV-Logger/`.
+- Cada gravação gera `<base>.csv` (colunas do Car Scanner mais `FLAG`), `<base>_eventos.csv`,
+  `<base>_debug.log` e `<base>_meta.json`.
+- Fila de PIDs por prazo: pedidos de até 3 PIDs, com no máximo 1 PID que só a ECU 11 (motor) responde.
+- Descoberta de PIDs repete cada mapa 8 vezes e junta as respostas das duas ECUs.
+- A busca da ECU é repetida até 3 vezes ao conectar.
+- A gravação só funciona com o app aberto (o serviço em primeiro plano é a versão 0.4).
