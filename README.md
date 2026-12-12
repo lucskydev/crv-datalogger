@@ -1,0 +1,32 @@
+# CRV Logger — versão 0.1
+
+Conexão com o adaptador ELM327 (YM1180) do Honda CR-V EXL 2011, inicialização, descoberta de PIDs,
+console de depuração e teste de velocidade. Somente leitura (modo 01 e comandos AT de configuração).
+
+## Compilar o APK pelo GitHub (sem instalar nada no notebook)
+
+1. Crie um repositório no GitHub (privado serve) e envie **todos** os arquivos deste projeto,
+   inclusive a pasta oculta `.github`. Mais fácil: GitHub Desktop, ou `git push` pelo terminal.
+   O upload por arrastar e soltar no navegador pode ignorar pastas ocultas; confira se
+   `.github/workflows/build.yml` apareceu no repositório.
+2. Abra a aba **Actions**. A execução "Compilar APK" começa sozinha a cada envio
+   (ou use **Run workflow**).
+3. Quando ficar verde, entre na execução e baixe o artefato **CRVLogger-debug-apk** (um .zip com `app-debug.apk`).
+4. Copie o APK para o telefone, ative "fontes desconhecidas" e instale.
+5. Se a execução falhar, copie o erro do passo que ficou vermelho e envie na conversa.
+
+O workflow instala o Gradle 8.5 e o JDK 17 sozinho; o projeto não usa o gradle wrapper.
+Os testes unitários rodam depois do APK, e um teste falho não impede o download.
+
+## Uso no carro
+
+1. Pareie o adaptador nas configurações de Bluetooth do Android (PIN costuma ser 1234 ou 0000).
+2. Ignição ligada (motor desligado serve para a primeira conexão), abra o app, escolha o adaptador e toque em **Conectar**.
+3. Com o motor ligado e o carro **parado**, toque em **Teste de velocidade** (~30 s).
+4. Na aba **Depuração**, toque em **Exportar**: o arquivo vai para `Download/CRV-Logger/`.
+   Envie esse arquivo na conversa.
+
+## O que não existe ainda
+
+Gravação de CSV, GPS, eventos, serviço em primeiro plano, reconexão automática (0.2 a 0.5).
+Se o Bluetooth cair, o app volta para "Desconectado" e é preciso conectar de novo.

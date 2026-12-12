@@ -1,0 +1,46 @@
+name: Compilar APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Instala o Gradle diretamente; o projeto não usa o gradle wrapper.
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.5'
+
+      - name: Compilar APK de depuração
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Publicar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: CRVLogger-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      # Depois do APK, para que um teste falho não impeça o download.
+      - name: Testes unitários
+        continue-on-error: true
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Relatório dos testes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: relatorio-testes
+          path: app/build/reports/tests/testDebugUnitTest
+          if-no-files-found: ignore

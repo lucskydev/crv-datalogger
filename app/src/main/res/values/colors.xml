@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="fundo">#FF121212</color>
+    <color name="texto">#FFE0E0E0</color>
+    <color name="cinza">#FF9E9E9E</color>
+    <color name="ok">#FF4CAF50</color>
+    <color name="aviso">#FFFFC107</color>
+    <color name="erro">#FFF44336</color>
+</resources>
