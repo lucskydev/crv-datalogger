@@ -5,6 +5,11 @@ on:
     branches: ['**']
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      versao:
+        description: 'Para criar uma release, informe a tag (ex.: v0.1.0)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -50,13 +55,14 @@ jobs:
           path: app/build/reports/tests/testDebugUnitTest
           if-no-files-found: ignore
 
-      # Em tags v*, cria a release e anexa o APK.
+      # Em tags v* ou disparo manual com a versão informada, cria a release e anexa o APK.
       - name: Criar release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.versao != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.versao || github.ref_name }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk "CRV-Logger-${GITHUB_REF_NAME}.apk"
-          gh release create "$GITHUB_REF_NAME" "CRV-Logger-${GITHUB_REF_NAME}.apk" \
-            --title "CRV Logger ${GITHUB_REF_NAME#v}" \
+          cp app/build/outputs/apk/debug/app-debug.apk "CRV-Logger-${TAG}.apk"
+          gh release create "$TAG" "CRV-Logger-${TAG}.apk" --target "$GITHUB_SHA" \
+            --title "CRV Logger ${TAG#v}" \
             --notes "APK de depuração (assinado com a chave de depuração, para uso pessoal). Conexão ELM327, descoberta de PIDs, console de depuração e teste de velocidade."
