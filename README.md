@@ -39,3 +39,9 @@ Se o Bluetooth cair, o app volta para "Desconectado" e é preciso conectar de no
 - Respostas multi-PID com quadro faltando são rejeitadas, em vez de interpretadas pela metade.
 - Novo botão **Diagnóstico de ECUs** (liga `ATH1` e pede alguns PIDs) para ver qual ECU responde o quê.
 - O log exportado mantém a lista de PIDs mesmo depois de desconectar.
+
+## 0.1.2
+
+- O diagnóstico de ECUs agora consulta cada ECU (11 e 1D) pelo endereço físico, com prazo fixo de 400 ms.
+- A descoberta de PIDs junta os mapas de todas as ECUs que respondem.
+- O teste de velocidade com vários PIDs não trata mais um PID sem resposta como falha do pedido inteiro.

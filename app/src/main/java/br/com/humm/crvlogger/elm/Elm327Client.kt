@@ -159,23 +159,33 @@ class Elm327Client(private val transporte: BluetoothTransport) {
     }
 
     /**
-     * Diagnóstico: liga os cabeçalhos (ATH1) e pede alguns PIDs, para o log mostrar o endereço de cada
-     * ECU que responde. Serve para descobrir qual ECU tem MAF, fuel trims e sensor A/F.
+     * Diagnóstico: com os cabeçalhos ligados (ATH1), fixa o prazo de resposta (ATAT0, ATST64) e consulta
+     * cada ECU separadamente pelo endereço físico (ATSH + ATCRA). Mostra qual ECU tem cada PID.
      */
     suspend fun diagnosticoEcus(progresso: (String) -> Unit) {
-        DebugLog.log("DIAG", "Início (ATH1: o log mostra o endereço de cada ECU)")
+        DebugLog.log("DIAG", "Início (endereço físico por ECU, prazo fixo de 400 ms)")
+        val ecus = listOf("11", "1D")
+        val pedidos = listOf(
+            "0100", "0120", "0140", "0160", "0104", "0105", "0106", "0107", "010B", "010C", "010D",
+            "010E", "010F", "0110", "0111", "011F", "0124", "0133", "0134", "013C", "0142",
+        )
         try {
             enviar("ATH1")
-            val pedidos = listOf(
-                "0100", "0120", "0140", "0160", "0104", "0105", "0106", "0107",
-                "010B", "010C", "010D", "0110", "0124", "0134", "0142",
-            )
-            for ((i, p) in pedidos.withIndex()) {
-                progresso("Diagnóstico ${i + 1}/${pedidos.size}: $p")
-                enviar(p, 3000)
+            enviar("ATAT0")
+            enviar("ATST64")
+            for ((n, ecu) in ecus.withIndex()) {
+                DebugLog.log("DIAG", "--- ECU $ecu ---")
+                enviar("ATSHDA${ecu}F1")
+                enviar("ATCRA18DAF1$ecu")
+                for ((i, p) in pedidos.withIndex()) {
+                    progresso("Diagnóstico ECU $ecu (${n + 1}/${ecus.size}): ${i + 1}/${pedidos.size}")
+                    enviar(p, 3000)
+                }
             }
         } finally {
-            withContext(NonCancellable) { enviar("ATH0") }
+            withContext(NonCancellable) {
+                for (c in listOf("ATCRA", "ATSHDB33F1", "ATST32", "ATAT1", "ATH0")) enviar(c)
+            }
             DebugLog.log("DIAG", "Fim")
         }
     }
@@ -184,13 +194,21 @@ class Elm327Client(private val transporte: BluetoothTransport) {
     suspend fun descobrirSuportados(): Set<Int> {
         val res = LinkedHashSet<Int>()
         for (base in listOf(0x00, 0x20, 0x40, 0x60)) {
-            val l = lerPid(base, 3000)
-            val d = l.dados
-            if (d == null) {
-                DebugLog.log("DESCOBERTA", "Sem mapa de PIDs em 01${hex2(base)} (${l.erro?.rotulo})")
+            val r = enviar("01" + hex2(base), 3000)
+            if (r !is Resposta.Ok) {
+                val erro = (r as? Resposta.Falha)?.erro
+                Stats.registrar(hex2(base), erro)
+                DebugLog.log("DESCOBERTA", "Sem mapa de PIDs em 01${hex2(base)} (${erro?.rotulo})")
                 continue
             }
-            res.addAll(ResponseParser.suportados(base, d))
+            // Mais de uma ECU pode responder: junta os mapas de todas as respostas.
+            var achou = false
+            for (linha in r.linhas) {
+                val d = ResponseParser.mode01(listOf(linha), base) ?: continue
+                res.addAll(ResponseParser.suportados(base, d))
+                achou = true
+            }
+            Stats.registrar(hex2(base), if (achou) null else ElmError.PARSE)
         }
         DebugLog.log("DESCOBERTA", "PIDs declarados: " + res.sorted().joinToString(" ") { hex2(it) })
         return res

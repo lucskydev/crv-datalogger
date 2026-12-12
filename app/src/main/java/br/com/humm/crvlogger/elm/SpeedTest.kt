@@ -139,8 +139,9 @@ class SpeedTest(
             val g = grupos[i % grupos.size]
             i++
             val r = cliente.lerMulti(g, 800)
-            if (r.erro == null && r.dados.keys.containsAll(g)) {
-                leituras += g.size
+            // PID sem resposta (ex.: A/F, que só uma ECU tem) não invalida o pedido inteiro.
+            if (r.erro == null && r.dados.isNotEmpty()) {
+                leituras += r.dados.size
                 lista.add(r.latenciaMs)
             } else {
                 erros++
