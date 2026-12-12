@@ -127,7 +127,8 @@ class SpeedTest(
 
     private suspend fun faseMulti(letra: String, nome: String, ids: List<Int>, n: Int, duracaoMs: Long): Fase {
         progresso("Fase $letra: $nome...")
-        val grupos = ids.chunked(n)
+        // Completa o último grupo com PIDs do início, para todos os pedidos terem o mesmo tamanho.
+        val grupos = ids.chunked(n).map { g -> if (g.size < n && ids.size >= n) g + ids.take(n - g.size) else g }
         val lista = mutableListOf<Long>()
         var leituras = 0
         var erros = 0
@@ -137,7 +138,7 @@ class SpeedTest(
         while (SystemClock.elapsedRealtime() - inicio < duracaoMs) {
             val g = grupos[i % grupos.size]
             i++
-            val r = cliente.lerMulti(g)
+            val r = cliente.lerMulti(g, 800)
             if (r.erro == null && r.dados.keys.containsAll(g)) {
                 leituras += g.size
                 lista.add(r.latenciaMs)

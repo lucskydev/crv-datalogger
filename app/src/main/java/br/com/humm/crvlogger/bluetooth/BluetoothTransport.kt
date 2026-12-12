@@ -18,6 +18,7 @@ import java.util.UUID
 @SuppressLint("MissingPermission")
 class BluetoothTransport {
 
+    @Volatile
     private var socket: BluetoothSocket? = null
     private var entrada: InputStream? = null
     private var saida: OutputStream? = null
@@ -25,25 +26,26 @@ class BluetoothTransport {
     suspend fun conectar(dispositivo: BluetoothDevice) = withContext(Dispatchers.IO) {
         fechar()
         BluetoothAdapter.getDefaultAdapter()?.cancelDiscovery()
-        var s: BluetoothSocket? = null
+        var s = dispositivo.createRfcommSocketToServiceRecord(SPP_UUID)
+        // O socket vai para o campo antes de connect(), para fechar() conseguir abortar uma conexão pendente.
+        socket = s
         try {
-            s = dispositivo.createRfcommSocketToServiceRecord(SPP_UUID)
             s.connect()
         } catch (e: IOException) {
+            if (socket !== s) throw e // fechar() foi chamado: conexão cancelada, sem segunda tentativa
             DebugLog.log("BT", "Falha no SPP padrão (${e.message}); tentando canal 1")
             try {
-                s?.close()
+                s.close()
             } catch (_: IOException) {
             }
             val m = dispositivo.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
             val alt = m.invoke(dispositivo, 1) as BluetoothSocket
+            socket = alt
             alt.connect()
             s = alt
         }
-        val ok = s!!
-        socket = ok
-        entrada = ok.inputStream
-        saida = ok.outputStream
+        entrada = s.inputStream
+        saida = s.outputStream
         DebugLog.log("BT", "Conectado")
     }
 
@@ -77,6 +79,42 @@ class BluetoothTransport {
             }
         }
         resultado
+    }
+
+    /**
+     * Depois de um timeout, a resposta atrasada do adaptador contaminaria o próximo comando.
+     * Espera o prompt pendente (ou força um com `\r`) e descarta o que sobrar.
+     */
+    suspend fun ressincronizar() = withContext(Dispatchers.IO) {
+        val i = entrada ?: return@withContext
+        val o = saida ?: return@withContext
+        try {
+            var viuPrompt = esperarPrompt(i, 1500)
+            if (!viuPrompt) {
+                o.write("\r".toByteArray(Charsets.US_ASCII))
+                o.flush()
+                viuPrompt = esperarPrompt(i, 1500)
+            }
+            while (i.available() > 0) i.read()
+            DebugLog.log("BT", "Ressincronizado (prompt=${viuPrompt})")
+        } catch (_: IOException) {
+        }
+    }
+
+    private suspend fun esperarPrompt(i: InputStream, ms: Long): Boolean {
+        val limite = SystemClock.elapsedRealtime() + ms
+        val buf = ByteArray(64)
+        while (SystemClock.elapsedRealtime() < limite) {
+            val n = i.available()
+            if (n > 0) {
+                val r = i.read(buf, 0, minOf(n, buf.size))
+                if (r < 0) return false
+                for (k in 0 until r) if (buf[k] == '>'.code.toByte()) return true
+            } else {
+                delay(10)
+            }
+        }
+        return false
     }
 
     fun fechar() {

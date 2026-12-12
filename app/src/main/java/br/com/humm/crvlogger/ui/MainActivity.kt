@@ -59,9 +59,13 @@ class MainActivity : Activity() {
             }
         }
         b.btnDesconectar.setOnClickListener { Session.desconectar() }
-        b.btnProtocolo.setOnClickListener {
-            Session.esquecerProtocolo()
-            toast("Protocolo apagado. Na próxima conexão a busca será automática.")
+        b.btnDiagnostico.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Diagnóstico de ECUs")
+                .setMessage("Pede alguns PIDs com os cabeçalhos ligados, para ver quais ECUs respondem. Leva cerca de 10 s. Use com o carro parado.")
+                .setPositiveButton("Iniciar") { _, _ -> Session.executarDiagnostico() }
+                .setNegativeButton("Cancelar", null)
+                .show()
         }
         b.btnTeste.setOnClickListener {
             if (Session.testeRodando.value) {
@@ -162,7 +166,8 @@ class MainActivity : Activity() {
         }
         b.btnDesconectar.isEnabled = estado != EstadoConexao.DESCONECTADO
         b.btnTeste.isEnabled = estado == EstadoConexao.ECU_RESPONDENDO
-        b.btnTeste.text = if (teste) "Cancelar teste" else "Teste de velocidade"
+        b.btnTeste.text = if (teste) "Cancelar" else "Teste de velocidade"
+        b.btnDiagnostico.isEnabled = estado == EstadoConexao.ECU_RESPONDENDO && !teste
         b.spDispositivos.isEnabled = estado == EstadoConexao.DESCONECTADO
     }
 

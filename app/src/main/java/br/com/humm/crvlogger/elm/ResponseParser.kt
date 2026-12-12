@@ -29,7 +29,8 @@ object ResponseParser {
         }
         if (cabecalho != null) {
             val n = cabecalho.trim().toInt(16)
-            if (corpo.length > n * 2) corpo = corpo.substring(0, n * 2)
+            // Faltou algum quadro (acontece com clones): resposta incompleta, não interpretar.
+            if (corpo.length < n * 2) corpo = "" else if (corpo.length > n * 2) corpo = corpo.substring(0, n * 2)
         }
         val resto = linhas.filter { it !in quadros && it != cabecalho }
         return listOf(corpo) + resto

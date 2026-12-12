@@ -120,11 +120,11 @@
                     android:typeface="monospace" />
 
                 <Button
-                    android:id="@+id/btnProtocolo"
+                    android:id="@+id/btnDiagnostico"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
-                    android:text="Esquecer protocolo salvo" />
+                    android:text="Diagnóstico de ECUs" />
             </LinearLayout>
         </ScrollView>
 

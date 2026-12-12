@@ -30,3 +30,12 @@ Os testes unitários rodam depois do APK, e um teste falho não impede o downloa
 
 Gravação de CSV, GPS, eventos, serviço em primeiro plano, reconexão automática (0.2 a 0.5).
 Se o Bluetooth cair, o app volta para "Desconectado" e é preciso conectar de novo.
+
+## 0.1.1
+
+- Cancelar a conexão agora aborta o `connect()` pendente.
+- Após um timeout, o app ressincroniza com o adaptador antes do próximo comando.
+- Protocolo sempre por busca automática (`ATSP0`); o `ATSP7` fixo falhou nos primeiros testes.
+- Respostas multi-PID com quadro faltando são rejeitadas, em vez de interpretadas pela metade.
+- Novo botão **Diagnóstico de ECUs** (liga `ATH1` e pede alguns PIDs) para ver qual ECU responde o quê.
+- O log exportado mantém a lista de PIDs mesmo depois de desconectar.

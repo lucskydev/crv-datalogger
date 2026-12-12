@@ -47,6 +47,10 @@ object Session {
     val cliente = Elm327Client(transporte)
 
     val estado = MutableStateFlow(EstadoConexao.DESCONECTADO)
+
+    /** Última lista de PIDs declarados; continua disponível para exportar depois de desconectar. */
+    @Volatile
+    var ultimosSuportados: Set<Int> = emptySet()
     val info = MutableStateFlow(AdaptadorInfo())
     val suportados = MutableStateFlow<Set<Int>>(emptySet())
     val testeRodando = MutableStateFlow(false)
@@ -113,16 +117,16 @@ object Session {
 
     private suspend fun abrirEcuEDescobrir() {
         estado.value = EstadoConexao.INICIALIZANDO
-        val r = cliente.abrirEcu(prefs?.getString("protocolo", null))
+        val r = cliente.abrirEcu()
         if (!r.ok) {
             DebugLog.log("EVENTO", "ECU_SEM_RESPOSTA")
             estado.value = EstadoConexao.ECU_SEM_RESPOSTA
             mensagem.tryEmit("ECU sem resposta. Ligue a ignição e tente de novo.")
             return
         }
-        prefs?.edit()?.putString("protocolo", r.protocolo)?.apply()
         info.value = info.value.copy(protocolo = r.protocolo)
         suportados.value = cliente.descobrirSuportados()
+        ultimosSuportados = suportados.value
         DebugLog.log("EVENTO", "ECU_VOLTOU / ECU respondendo, protocolo ${r.protocolo}")
         estado.value = EstadoConexao.ECU_RESPONDENDO
     }
@@ -166,13 +170,24 @@ object Session {
         }
     }
 
-    fun cancelarTeste() {
-        jobTeste?.cancel()
+    fun executarDiagnostico() {
+        if (estado.value != EstadoConexao.ECU_RESPONDENDO || testeRodando.value) return
+        jobTeste = escopo.launch {
+            testeRodando.value = true
+            try {
+                cliente.diagnosticoEcus { progresso.value = it }
+                progresso.value = "Diagnóstico concluído: exporte o log na aba Depuração"
+            } catch (e: CancellationException) {
+                progresso.value = "Diagnóstico cancelado"
+                throw e
+            } finally {
+                testeRodando.value = false
+            }
+        }
     }
 
-    fun esquecerProtocolo() {
-        prefs?.edit()?.remove("protocolo")?.apply()
-        DebugLog.log("APP", "Protocolo salvo apagado")
+    fun cancelarTeste() {
+        jobTeste?.cancel()
     }
 
     fun desconectar() {

@@ -58,7 +58,7 @@ object Exportador {
         sb.appendLine("Versão (ATI): ${info.versao}")
         sb.appendLine("Tensão (ATRV): ${info.tensao}")
         sb.appendLine("Protocolo (ATDPN): ${info.protocolo}")
-        sb.appendLine("PIDs declarados pela ECU: " + Session.suportados.value.sorted().joinToString(" ") { hex2(it) })
+        sb.appendLine("PIDs declarados pela ECU: " + Session.ultimosSuportados.sorted().joinToString(" ") { hex2(it) })
         sb.appendLine()
         val teste = Session.textoTeste.value
         if (teste.isNotEmpty()) {

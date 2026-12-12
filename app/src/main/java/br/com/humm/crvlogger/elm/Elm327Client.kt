@@ -6,8 +6,10 @@ import br.com.humm.crvlogger.debug.DebugLog
 import br.com.humm.crvlogger.debug.Stats
 import br.com.humm.crvlogger.pid.PidDefinitions
 import br.com.humm.crvlogger.pid.hex2
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.IOException
 
 /**
@@ -52,6 +54,7 @@ class Elm327Client(private val transporte: BluetoothTransport) {
         val dt = SystemClock.elapsedRealtime() - t0
         if (bruto == null) {
             DebugLog.log("RX", "(sem resposta em $dt ms)")
+            transporte.ressincronizar()
             return Resposta.Falha(ElmError.TIMEOUT, "", dt)
         }
         val linhas = bruto.replace(">", "")
@@ -139,13 +142,9 @@ class Elm327Client(private val transporte: BluetoothTransport) {
      * Passos 4 e 5: escolhe o protocolo, confirma que a ECU responde (0100), lê o protocolo
      * encontrado (ATDPN) e liga o tempo adaptativo.
      */
-    suspend fun abrirEcu(protocoloSalvo: String?): ResultadoEcu {
-        var ok = tentarEcu(if (protocoloSalvo.isNullOrEmpty()) "ATSP0" else "ATSP$protocoloSalvo")
-        if (!ok && !protocoloSalvo.isNullOrEmpty()) {
-            DebugLog.log("AVISO", "Protocolo salvo ($protocoloSalvo) falhou; tentando busca automática")
-            ok = tentarEcu("ATSP0")
-        }
-        if (!ok) return ResultadoEcu(false, "")
+    suspend fun abrirEcu(): ResultadoEcu {
+        // Sempre busca automática: nos primeiros testes o ATSP7 fixo falhou e o ATSP0 achou a ECU de primeira.
+        if (!tentarEcu("ATSP0")) return ResultadoEcu(false, "")
         val dpn = (enviar("ATDPN") as? Resposta.Ok)?.linhas?.firstOrNull() ?: ""
         val protocolo = dpn.trim().removePrefix("A")
         enviar("ATAT1")
@@ -157,6 +156,28 @@ class Elm327Client(private val transporte: BluetoothTransport) {
         val r = enviar("0100", 12000)
         if (r is Resposta.Ok && ResponseParser.mode01(r.linhas, 0x00) != null) return true
         return false
+    }
+
+    /**
+     * Diagnóstico: liga os cabeçalhos (ATH1) e pede alguns PIDs, para o log mostrar o endereço de cada
+     * ECU que responde. Serve para descobrir qual ECU tem MAF, fuel trims e sensor A/F.
+     */
+    suspend fun diagnosticoEcus(progresso: (String) -> Unit) {
+        DebugLog.log("DIAG", "Início (ATH1: o log mostra o endereço de cada ECU)")
+        try {
+            enviar("ATH1")
+            val pedidos = listOf(
+                "0100", "0120", "0140", "0160", "0104", "0105", "0106", "0107",
+                "010B", "010C", "010D", "0110", "0124", "0134", "0142",
+            )
+            for ((i, p) in pedidos.withIndex()) {
+                progresso("Diagnóstico ${i + 1}/${pedidos.size}: $p")
+                enviar(p, 3000)
+            }
+        } finally {
+            withContext(NonCancellable) { enviar("ATH0") }
+            DebugLog.log("DIAG", "Fim")
+        }
     }
 
     /** Lê 0100, 0120, 0140 e 0160 e junta os PIDs declarados pela ECU. */

@@ -56,6 +56,13 @@ class ResponseParserTest {
     }
 
     @Test
+    fun respostaMultiQuadroIncompletaEhRejeitada() {
+        val linhas = listOf("00F", "0: 41 0C 0A 50 0D 00", "2: 36 B0 55 55 55 55 55")
+        val m = ResponseParser.mode01Multi(linhas) { PidDefinitions.bytesDe(it) }
+        assertTrue(m.isEmpty())
+    }
+
+    @Test
     fun errosDoElm() {
         assertEquals(ElmError.NO_DATA, classificarLinha("NO DATA"))
         assertEquals(ElmError.UNABLE_TO_CONNECT, classificarLinha("UNABLE TO CONNECT"))
