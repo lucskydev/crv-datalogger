@@ -26,26 +26,39 @@ class BluetoothTransport {
     suspend fun conectar(dispositivo: BluetoothDevice) = withContext(Dispatchers.IO) {
         fechar()
         BluetoothAdapter.getDefaultAdapter()?.cancelDiscovery()
-        var s = dispositivo.createRfcommSocketToServiceRecord(SPP_UUID)
-        // O socket vai para o campo antes de connect(), para fechar() conseguir abortar uma conexão pendente.
-        socket = s
-        try {
-            s.connect()
-        } catch (e: IOException) {
-            if (socket !== s) throw e // fechar() foi chamado: conexão cancelada, sem segunda tentativa
-            DebugLog.log("BT", "Falha no SPP padrão (${e.message}); tentando canal 1")
+        DebugLog.log("BT", "Conectando (pareamento=${dispositivo.bondState})")
+        val fabricas = listOf<Pair<String, () -> BluetoothSocket>>(
+            "SPP padrão" to { dispositivo.createRfcommSocketToServiceRecord(SPP_UUID) },
+            "SPP inseguro" to { dispositivo.createInsecureRfcommSocketToServiceRecord(SPP_UUID) },
+            "canal 1" to {
+                dispositivo.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                    .invoke(dispositivo, 1) as BluetoothSocket
+            },
+        )
+        var ultimo: IOException? = null
+        var s: BluetoothSocket? = null
+        for ((nome, criar) in fabricas) {
+            val tentativa = criar()
+            // O socket vai para o campo antes de connect(), para fechar() conseguir abortar uma conexão pendente.
+            socket = tentativa
             try {
-                s.close()
-            } catch (_: IOException) {
+                tentativa.connect()
+                s = tentativa
+                DebugLog.log("BT", "Aberto por: $nome")
+                break
+            } catch (e: IOException) {
+                if (socket !== tentativa) throw e // fechar() foi chamado: conexão cancelada
+                DebugLog.log("BT", "Falha em $nome: ${e.javaClass.simpleName} ${e.message}")
+                try {
+                    tentativa.close()
+                } catch (_: IOException) {
+                }
+                ultimo = e
             }
-            val m = dispositivo.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-            val alt = m.invoke(dispositivo, 1) as BluetoothSocket
-            socket = alt
-            alt.connect()
-            s = alt
         }
-        entrada = s.inputStream
-        saida = s.outputStream
+        val aberto = s ?: throw (ultimo ?: IOException("sem conexão"))
+        entrada = aberto.inputStream
+        saida = aberto.outputStream
         DebugLog.log("BT", "Conectado")
     }
 

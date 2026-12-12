@@ -56,3 +56,10 @@ Se o Bluetooth cair, o app volta para "Desconectado" e é preciso conectar de no
 - Descoberta de PIDs repete cada mapa 8 vezes e junta as respostas das duas ECUs.
 - A busca da ECU é repetida até 3 vezes ao conectar.
 - A gravação só funciona com o app aberto (o serviço em primeiro plano é a versão 0.4).
+
+## 0.2.1
+
+- O log de depuração também é gravado em disco e sobrevive a reinício do telefone e travamentos;
+  o log exportado inclui o final da sessão anterior do app.
+- A conexão Bluetooth tenta três formas (SPP padrão, SPP inseguro, canal 1) e registra o motivo de cada falha.
+- Se a conexão falhar, a mensagem lembra de tirar o adaptador do conector OBD e colocar de novo.

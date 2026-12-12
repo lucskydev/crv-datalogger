@@ -107,6 +107,7 @@ object Session {
         val p = ctx.applicationContext.getSharedPreferences("crv", Context.MODE_PRIVATE)
         prefs = p
         appCtx = ctx.applicationContext
+        DebugLog.iniciarArquivo(ctx.filesDir)
         ultimaGravacao = File(ctx.filesDir, "gravacoes").listFiles()
             ?.filter { it.isDirectory }?.maxByOrNull { it.name }
         textoTeste.value = p.getString("teste", "") ?: ""
@@ -134,7 +135,7 @@ object Session {
                 DebugLog.log("ERRO", "Falha ao conectar: ${e.message}")
                 transporte.fechar()
                 estado.value = EstadoConexao.DESCONECTADO
-                mensagem.tryEmit("Falha ao conectar: ${e.message}")
+                mensagem.tryEmit("Falha ao conectar (${e.message}). Se repetir, tire o adaptador do conector OBD e coloque de novo.")
             }
         }
     }
@@ -339,7 +340,7 @@ object Session {
             val fimReal = System.currentTimeMillis()
             rec.fechar()
             try {
-                File(rec.dir, "${rec.base}_debug.log").writeText(Exportador.montar(ctx), Charsets.UTF_8)
+                File(rec.dir, "${rec.base}_debug.log").writeText(Exportador.montar(ctx, false), Charsets.UTF_8)
             } catch (e: Exception) {
                 DebugLog.log("ERRO", "debug.log: ${e.message}")
             }

@@ -55,7 +55,7 @@ object Exportador {
         }
     }
 
-    fun montar(ctx: Context): String {
+    fun montar(ctx: Context, incluirAnterior: Boolean = true): String {
         val sb = StringBuilder()
         val versao = try {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
@@ -91,6 +91,12 @@ object Exportador {
         sb.appendLine()
         sb.appendLine("--- LOG ---")
         sb.appendLine(DebugLog.texto())
+        val ant = if (incluirAnterior) DebugLog.anterior() else ""
+        if (ant.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("--- LOG DA SESSÃO ANTERIOR DO APP (final) ---")
+            sb.appendLine(ant)
+        }
         return sb.toString()
     }
 }
