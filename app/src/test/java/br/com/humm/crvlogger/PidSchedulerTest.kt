@@ -43,7 +43,7 @@ class PidSchedulerTest {
 
     @Test
     fun selecionaSoOQueAEcuDeclarou() {
-        val sel = PidDefinitions.selecionar(setOf(0x0C, 0x0D, 0x34, 0x24, 0x07))
+        val sel = PidDefinitions.selecionar(setOf(0x0C, 0x0D, 0x34, 0x24, 0x12))
         assertEquals(listOf(0x0C, 0x0D, 0x34), sel.map { it.id })
     }
 }
