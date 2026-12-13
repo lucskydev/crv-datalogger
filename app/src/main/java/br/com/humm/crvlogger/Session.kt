@@ -477,7 +477,5 @@ object Session {
         desconectar()
     }
 
-    private companion object {
-        const val ESPERA_MAX_MS = 60_000L
-    }
+    private const val ESPERA_MAX_MS = 60_000L
 }
