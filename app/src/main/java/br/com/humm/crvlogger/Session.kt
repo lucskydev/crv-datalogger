@@ -128,6 +128,7 @@ object Session {
                 val (versao, tensao) = cliente.configurar()
                 info.value = info.value.copy(versao = versao, tensao = tensao)
                 iniciarTensao()
+                appCtx?.let { GravacaoService.iniciar(it) }
                 abrirEcuEDescobrir()
             } catch (e: CancellationException) {
                 throw e
@@ -251,7 +252,6 @@ object Session {
                 withContext(NonCancellable) { finalizar(ctx, rec, pids, inicioReal) }
                 cliente.silencioso = false
                 Gps.parar()
-                GravacaoService.parar(ctx)
                 gravador = null
                 ultimaGravacao = dir
                 gravando.value = false
@@ -381,6 +381,17 @@ object Session {
                 progresso.value = "Diagnóstico cancelado"
                 throw e
             } finally {
+                // Medido nas gravações 0.2.1 e 0.3.0: depois do diagnóstico o adaptador ficava mudo mesmo com os
+                // ATxx de restauração aceitos. Reinicia por completo (ATZ + ATSP0) antes de liberar a gravação.
+                withContext(NonCancellable) {
+                    try {
+                        if (estado.value != EstadoConexao.DESCONECTADO) {
+                            cliente.configurar()
+                            DebugLog.log("DIAG", "Adaptador reiniciado: " + if (cliente.abrirEcu().ok) "ECU respondendo" else "ECU sem resposta")
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
                 testeRodando.value = false
             }
         }
@@ -396,6 +407,7 @@ object Session {
         jobTensao?.cancel()
         jobConexao?.cancel()
         transporte.fechar()
+        appCtx?.let { GravacaoService.parar(it) }
         estado.value = EstadoConexao.DESCONECTADO
         suportados.value = emptySet()
         progresso.value = ""

@@ -71,3 +71,7 @@ Se o Bluetooth cair, o app volta para "Desconectado" e é preciso conectar de no
 ## 0.3.0 (viagem)
 - Serviço em primeiro plano com notificação e wake lock parcial: a gravação continua com a tela apagada (na 0.2.1 o Android 6 congelava o app).
 - GPS do telefone durante a gravação: LATITUDE/LONGTITUDE preenchidas em todas as linhas e, a cada 1 s, linhas extras "Velocidade GPS" (km/h) e "Altitude GPS" (m) para comparar com a velocidade do OBD. Pede permissão de localização ao iniciar; sem ela grava como antes.
+
+## 0.3.1
+- O serviço em primeiro plano agora acompanha a conexão inteira, não só a gravação. Na viagem de 13/12 o app ficou conectado, mas sem gravar, e o Android o congelou (leitura de tensão a cada 5 a 13 min em vez de 30 s).
+- Depois do diagnóstico por ECU o adaptador é reiniciado (ATZ + ATSP0). Nas duas gravações feitas logo depois do diagnóstico (0.2.1 e 0.3.0) o adaptador ficou mudo ou lento.

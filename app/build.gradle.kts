@@ -11,8 +11,8 @@ android {
         applicationId = "br.com.humm.crvlogger"
         minSdk = 23
         targetSdk = 33
-        versionCode = 7
-        versionName = "0.3.0"
+        versionCode = 8
+        versionName = "0.3.1"
     }
 
     buildTypes {
