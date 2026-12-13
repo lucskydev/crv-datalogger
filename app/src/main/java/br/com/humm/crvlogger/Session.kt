@@ -86,6 +86,11 @@ object Session {
     private var jobGravacao: Job? = null
     private var gravador: Recorder? = null
     private var appCtx: Context? = null
+    private var jobAuto: Job? = null
+
+    /** Grava sozinho quando a ECU responde; só um "Parar gravação" manual desliga, até reconectar ou tocar em Iniciar. */
+    @Volatile
+    private var autoGravar = true
     val info = MutableStateFlow(AdaptadorInfo())
     val suportados = MutableStateFlow<Set<Int>>(emptySet())
     val testeRodando = MutableStateFlow(false)
@@ -118,6 +123,7 @@ object Session {
     fun conectar(dispositivo: BluetoothDevice) {
         if (estado.value != EstadoConexao.DESCONECTADO) return
         prefs?.edit()?.putString("endereco", dispositivo.address)?.apply()
+        autoGravar = true
         jobConexao = escopo.launch {
             try {
                 estado.value = EstadoConexao.CONECTANDO
@@ -129,6 +135,7 @@ object Session {
                 info.value = info.value.copy(versao = versao, tensao = tensao)
                 iniciarTensao()
                 appCtx?.let { GravacaoService.iniciar(it) }
+                iniciarAuto()
                 abrirEcuEDescobrir()
             } catch (e: CancellationException) {
                 throw e
@@ -155,7 +162,7 @@ object Session {
         }
     }
 
-    private suspend fun abrirEcuEDescobrir() {
+    private suspend fun abrirEcuEDescobrir(avisar: Boolean = true) {
         estado.value = EstadoConexao.INICIALIZANDO
         var r = cliente.abrirEcu()
         var tentativa = 1
@@ -169,7 +176,7 @@ object Session {
         if (!r.ok) {
             DebugLog.log("EVENTO", "ECU_SEM_RESPOSTA")
             estado.value = EstadoConexao.ECU_SEM_RESPOSTA
-            mensagem.tryEmit("ECU sem resposta. Ligue a ignição e tente de novo.")
+            if (avisar) mensagem.tryEmit("ECU sem resposta. Ligue a ignição e tente de novo.")
             return
         }
         info.value = info.value.copy(protocolo = r.protocolo)
@@ -177,6 +184,41 @@ object Session {
         ultimosSuportados = suportados.value
         DebugLog.log("EVENTO", "ECU_VOLTOU / ECU respondendo, protocolo ${r.protocolo}")
         estado.value = EstadoConexao.ECU_RESPONDENDO
+    }
+
+    /**
+     * Gravação automática: com a ECU respondendo, começa a gravar; com a ECU muda (ignição desligada), tenta de
+     * novo a cada 15 s e recomeça uma gravação nova quando ela volta.
+     */
+    private fun iniciarAuto() {
+        jobAuto?.cancel()
+        jobAuto = escopo.launch {
+            while (isActive) {
+                delay(2000)
+                if (!autoGravar || testeRodando.value || gravando.value) continue
+                when (estado.value) {
+                    EstadoConexao.ECU_RESPONDENDO -> {
+                        DebugLog.log("REC", "Início automático")
+                        iniciarGravacao()
+                    }
+                    EstadoConexao.ECU_SEM_RESPOSTA -> {
+                        delay(15_000)
+                        if (autoGravar && !gravando.value && !testeRodando.value &&
+                            estado.value == EstadoConexao.ECU_SEM_RESPOSTA
+                        ) {
+                            try {
+                                abrirEcuEDescobrir(avisar = false)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                estado.value = EstadoConexao.ECU_SEM_RESPOSTA
+                            }
+                        }
+                    }
+                    else -> {}
+                }
+            }
+        }
     }
 
     /** Tensão de alimentação (ATRV) a cada 30 s, registrada no log. */
@@ -234,6 +276,7 @@ object Session {
             mensagem.tryEmit("Não foi possível criar os arquivos: ${e.message}")
             return
         }
+        autoGravar = true
         gravador = rec
         val comGps = Gps.iniciar(ctx)
         rec.fontePosicao = { Gps.posicao() }
@@ -260,6 +303,8 @@ object Session {
     }
 
     fun pararGravacao() {
+        autoGravar = false
+        mensagem.tryEmit("Gravação automática pausada. Toque em Iniciar gravação para voltar.")
         jobGravacao?.cancel()
     }
 
@@ -287,7 +332,11 @@ object Session {
                 semResposta++
                 vazios++
                 if (r.erro == ElmError.UNABLE_TO_CONNECT || vazios >= 25) {
-                    esperarEcu(rec)
+                    if (!esperarEcu(rec)) {
+                        rec.evento("PARADA_AUTO", "AUTO", "ECU muda por ${ESPERA_MAX_MS / 1000} s (ignição desligada?)")
+                        DebugLog.log("REC", "Parada automática: ECU sem resposta por ${ESPERA_MAX_MS / 1000} s")
+                        break
+                    }
                     vazios = 0
                 }
             } else {
@@ -330,19 +379,23 @@ object Session {
     }
 
     /** ECU parou de responder: pausa a fila e tenta reabrir a cada 3 s. */
-    private suspend fun CoroutineScope.esperarEcu(rec: Recorder) {
+    /** Devolve true quando a ECU voltou e false se passou de [ESPERA_MAX_MS] sem resposta (carro desligado). */
+    private suspend fun CoroutineScope.esperarEcu(rec: Recorder): Boolean {
         rec.evento("ECU_SEM_RESPOSTA", "AUTO")
         DebugLog.log("EVENTO", "ECU_SEM_RESPOSTA (gravação em espera)")
         estado.value = EstadoConexao.ECU_SEM_RESPOSTA
+        val desde = SystemClock.elapsedRealtime()
         while (isActive) {
             delay(3000)
             if (cliente.abrirEcu().ok) break
+            if (SystemClock.elapsedRealtime() - desde >= ESPERA_MAX_MS) return false
         }
         if (isActive) {
             estado.value = EstadoConexao.ECU_RESPONDENDO
             rec.evento("ECU_VOLTOU", "AUTO")
             DebugLog.log("EVENTO", "ECU_VOLTOU")
         }
+        return true
     }
 
     private suspend fun finalizar(ctx: Context, rec: Recorder, pids: List<PidDef>, inicioReal: Long) =
@@ -405,6 +458,7 @@ object Session {
         jobGravacao?.cancel()
         jobTeste?.cancel()
         jobTensao?.cancel()
+        jobAuto?.cancel()
         jobConexao?.cancel()
         transporte.fechar()
         appCtx?.let { GravacaoService.parar(it) }
@@ -421,5 +475,9 @@ object Session {
         gravador?.evento("BT_CAIU", "AUTO")
         mensagem.tryEmit("Bluetooth caiu. A reconexão automática só entra na versão 0.4.")
         desconectar()
+    }
+
+    private companion object {
+        const val ESPERA_MAX_MS = 60_000L
     }
 }

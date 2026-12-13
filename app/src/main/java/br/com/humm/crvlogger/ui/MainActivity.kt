@@ -40,6 +40,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Session.iniciar(this)
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), REQ_GPS_INICIAL)
+        }
         b = ActivityMainBinding.inflate(layoutInflater)
         setContentView(b.root)
 
@@ -299,6 +302,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_GPS_INICIAL) return
         if (requestCode == REQ_GPS) {
             if (grantResults.isEmpty() || grantResults[0] != PackageManager.PERMISSION_GRANTED) {
                 toast("Sem permissão de localização: gravando sem GPS.")
@@ -323,5 +327,6 @@ class MainActivity : Activity() {
         private const val REQ_STORAGE = 10
         private const val REQ_COPIA = 11
         private const val REQ_GPS = 12
+        private const val REQ_GPS_INICIAL = 13
     }
 }

@@ -75,3 +75,9 @@ Se o Bluetooth cair, o app volta para "Desconectado" e é preciso conectar de no
 ## 0.3.1
 - O serviço em primeiro plano agora acompanha a conexão inteira, não só a gravação. Na viagem de 13/12 o app ficou conectado, mas sem gravar, e o Android o congelou (leitura de tensão a cada 5 a 13 min em vez de 30 s).
 - Depois do diagnóstico por ECU o adaptador é reiniciado (ATZ + ATSP0). Nas duas gravações feitas logo depois do diagnóstico (0.2.1 e 0.3.0) o adaptador ficou mudo ou lento.
+
+## 0.3.2
+- Gravação automática: ao conectar e a ECU responder, o app começa a gravar sozinho (sem precisar tocar no botão).
+- Parada automática: se a ECU ficar muda por 60 s (ignição desligada na chave), a gravação é fechada e salva, com o evento `PARADA_AUTO`. O app segue conectado, tenta a ECU a cada 15 s e começa uma gravação nova quando o carro for ligado de novo.
+- Tocar em "Parar gravação" desliga o modo automático até reconectar ou tocar em "Iniciar gravação".
+- O app pede a permissão de localização ao abrir.
