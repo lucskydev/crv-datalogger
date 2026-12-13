@@ -12,16 +12,18 @@ class PidSchedulerTest {
     private fun pids(vararg ids: Int): List<PidDef> = ids.map { PidDefinitions.porId(it)!! }
 
     @Test
-    fun pedidoTemNoMaximoTresPidsEUmSoDoMotor() {
+    fun pidDoMotorSempreSozinho() {
         val s = PidScheduler(pids(0x0C, 0x0D, 0x0B, 0x04, 0x10, 0x06, 0x34), 0)
         var agora = 0L
-        repeat(50) {
+        var sozinhos = 0
+        repeat(100) {
             agora += 150
             val p = s.proximoPedido(agora)
             assertTrue(p.size <= 3)
-            assertTrue(p.count { it.soMotor } <= 1)
+            if (p.any { it.soMotor }) { assertEquals(1, p.size); sozinhos++ }
             p.forEach { s.ok(it.id, agora) }
         }
+        assertTrue(sozinhos in 5..15)
     }
 
     @Test

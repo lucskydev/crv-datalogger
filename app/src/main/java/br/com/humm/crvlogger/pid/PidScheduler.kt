@@ -25,15 +25,26 @@ class PidScheduler(
 
     private fun atraso(p: PidDef, agora: Long): Double = (agora - ultimo.getValue(p.id)) / periodoMs(p)
 
+    private var ultimoSoMotorMs = Long.MIN_VALUE / 2
+
+    /**
+     * Medido na gravação 0.2.1: todo pedido que misturava um PID da ECU 11 com os da ECU 1D estourou o prazo
+     * (adaptador mudo por mais de 800 ms) e custou ~2,3 s de ressincronização. Sozinho, o PID da ECU 11 só
+     * devolve NO DATA em ~140 ms. Por isso ele vai num pedido próprio, no máximo uma vez por segundo.
+     */
     fun proximoPedido(agora: Long): List<PidDef> {
         val ativos = pids.filter { (bloqueadoAte[it.id] ?: 0L) <= agora }
-        val escolhidos = ArrayList<PidDef>()
-        ativos.filter { it.soMotor }.maxByOrNull { atraso(it, agora) }?.let { escolhidos.add(it) }
-        for (p in ativos.filter { !it.soMotor }.sortedByDescending { atraso(it, agora) }) {
-            if (escolhidos.size >= maxPorPedido) break
-            escolhidos.add(p)
+        val motor = ativos.filter { it.soMotor }.maxByOrNull { atraso(it, agora) }
+        if (motor != null && atraso(motor, agora) >= 1.0 && agora - ultimoSoMotorMs >= INTERVALO_SO_MOTOR_MS) {
+            ultimoSoMotorMs = agora
+            return listOf(motor)
         }
-        return escolhidos
+        val livres = ativos.filter { !it.soMotor }.sortedByDescending { atraso(it, agora) }.take(maxPorPedido)
+        if (livres.isEmpty() && motor != null) {
+            ultimoSoMotorMs = agora
+            return listOf(motor)
+        }
+        return livres
     }
 
     fun ok(id: Int, agora: Long) {
@@ -54,6 +65,7 @@ class PidScheduler(
     }
 
     companion object {
+        const val INTERVALO_SO_MOTOR_MS = 1000L
         const val LIMITE_FALHAS = 30
         const val PAUSA_MS = 60_000L
     }

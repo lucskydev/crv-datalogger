@@ -63,3 +63,7 @@ Se o Bluetooth cair, o app volta para "Desconectado" e é preciso conectar de no
   o log exportado inclui o final da sessão anterior do app.
 - A conexão Bluetooth tenta três formas (SPP padrão, SPP inseguro, canal 1) e registra o motivo de cada falha.
 - Se a conexão falhar, a mensagem lembra de tirar o adaptador do conector OBD e colocar de novo.
+
+## 0.2.2
+- Gravação: o PID da ECU 11 (MAF, STFT, lambda, tempo desde a partida) agora vai sempre num pedido só dele, no máximo 1 vez por segundo. Na gravação 0.2.1, todo pedido que misturava ECU 11 e ECU 1D estourou o prazo (adaptador mudo por mais de 800 ms) e cada estouro custava ~2,3 s de ressincronização: só 41 leituras de rotação em 118 s.
+- ATRV não roda durante a gravação (colidia com a fila e gravava lixo, como `410C0A500D00`) e só aceita resposta no formato `13.8V`.

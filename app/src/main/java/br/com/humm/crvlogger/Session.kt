@@ -184,10 +184,10 @@ object Session {
         jobTensao = escopo.launch {
             while (isActive) {
                 delay(30_000)
-                if (testeRodando.value) continue
+                if (testeRodando.value || gravando.value) continue
                 val r = cliente.enviar("ATRV", 2000)
                 if (r is Elm327Client.Resposta.Ok) {
-                    val v = r.linhas.firstOrNull() ?: continue
+                    val v = r.linhas.firstOrNull()?.takeIf { Regex("""\\d{1,2}(\\.\\d)?V""").matches(it) } ?: continue
                     info.value = info.value.copy(tensao = v)
                     DebugLog.log("TENSAO", "ATRV = $v")
                 }
