@@ -95,7 +95,13 @@ class MainActivity : Activity() {
         }
         b.btnExportar.setOnClickListener { exportar() }
         b.btnGravar.setOnClickListener {
-            if (Session.gravando.value) Session.pararGravacao() else Session.iniciarGravacao()
+            if (Session.gravando.value) {
+                Session.pararGravacao()
+            } else if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), REQ_GPS)
+            } else {
+                Session.iniciarGravacao()
+            }
         }
         b.btnCopiar.setOnClickListener { copiarGravacao() }
 
@@ -293,6 +299,13 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_GPS) {
+            if (grantResults.isEmpty() || grantResults[0] != PackageManager.PERMISSION_GRANTED) {
+                toast("Sem permissão de localização: gravando sem GPS.")
+            }
+            Session.iniciarGravacao()
+            return
+        }
         if (requestCode == REQ_STORAGE || requestCode == REQ_COPIA) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 if (requestCode == REQ_STORAGE) exportar() else copiarGravacao()
@@ -309,5 +322,6 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_STORAGE = 10
         private const val REQ_COPIA = 11
+        private const val REQ_GPS = 12
     }
 }

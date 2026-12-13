@@ -37,4 +37,15 @@ class RecorderTest {
         assertEquals("SECONDS;TIPO;ORIGEM;TEXTO", ev[0])
         assertEquals("1.250;ECU_SEM_RESPOSTA;AUTO;", ev[1])
     }
+
+    @Test
+    fun comGpsGravaPosicaoEExtras() {
+        val dir = java.nio.file.Files.createTempDirectory("rec").toFile()
+        val r = Recorder(dir, "t") { 0L }
+        r.fontePosicao = { doubleArrayOf(-23.5, -46.25) }
+        r.extra("Velocidade GPS", "km/h", 50.0)
+        r.fechar()
+        val l = java.io.File(dir, "t.csv").readLines()
+        assertEquals("0.000;Velocidade GPS;50.000;km/h;-23.500000;-46.250000;", l[1])
+    }
 }

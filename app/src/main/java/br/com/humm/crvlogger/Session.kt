@@ -234,6 +234,10 @@ object Session {
             return
         }
         gravador = rec
+        val comGps = Gps.iniciar(ctx)
+        rec.fontePosicao = { Gps.posicao() }
+        GravacaoService.iniciar(ctx)
+        DebugLog.log("REC", if (comGps) "GPS ligado" else "GPS desligado (sem permissão de localização)")
         valores.value = emptyMap()
         resumoGravacao.value = ResumoGravacao()
         gravando.value = true
@@ -246,6 +250,8 @@ object Session {
             } finally {
                 withContext(NonCancellable) { finalizar(ctx, rec, pids, inicioReal) }
                 cliente.silencioso = false
+                Gps.parar()
+                GravacaoService.parar(ctx)
                 gravador = null
                 ultimaGravacao = dir
                 gravando.value = false
@@ -303,6 +309,10 @@ object Session {
                 }
             }
             if (t - ultimoFlush >= 1000) {
+                Gps.atual()?.let { g ->
+                    if (g.hasSpeed()) rec.extra("Velocidade GPS", "km/h", g.speed * 3.6)
+                    if (g.hasAltitude()) rec.extra("Altitude GPS", "m", g.altitude)
+                }
                 withContext(Dispatchers.IO) { rec.flush() }
                 val janela = (t - ultimoFlush) / 1000.0
                 resumoGravacao.value = ResumoGravacao(

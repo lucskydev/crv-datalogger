@@ -67,3 +67,7 @@ Se o Bluetooth cair, o app volta para "Desconectado" e é preciso conectar de no
 ## 0.2.2
 - Gravação: o PID da ECU 11 (MAF, STFT, lambda, tempo desde a partida) agora vai sempre num pedido só dele, no máximo 1 vez por segundo. Na gravação 0.2.1, todo pedido que misturava ECU 11 e ECU 1D estourou o prazo (adaptador mudo por mais de 800 ms) e cada estouro custava ~2,3 s de ressincronização: só 41 leituras de rotação em 118 s.
 - ATRV não roda durante a gravação (colidia com a fila e gravava lixo, como `410C0A500D00`) e só aceita resposta no formato `13.8V`.
+
+## 0.3.0 (viagem)
+- Serviço em primeiro plano com notificação e wake lock parcial: a gravação continua com a tela apagada (na 0.2.1 o Android 6 congelava o app).
+- GPS do telefone durante a gravação: LATITUDE/LONGTITUDE preenchidas em todas as linhas e, a cada 1 s, linhas extras "Velocidade GPS" (km/h) e "Altitude GPS" (m) para comparar com a velocidade do OBD. Pede permissão de localização ao iniciar; sem ela grava como antes.

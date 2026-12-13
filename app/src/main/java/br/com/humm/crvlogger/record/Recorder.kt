@@ -28,6 +28,10 @@ class Recorder(val dir: File, val base: String, private val relogio: () -> Long)
     private val ev: BufferedWriter
     private val resumos = LinkedHashMap<Int, ResumoPid>()
 
+    /** Posição [lat, lon] atual, ou null sem GPS. Vai nas colunas LATITUDE/LONGTITUDE. */
+    @Volatile
+    var fontePosicao: (() -> DoubleArray?)? = null
+
     @Volatile
     var linhas = 0
         private set
@@ -48,12 +52,7 @@ class Recorder(val dir: File, val base: String, private val relogio: () -> Long)
         val f = p.faixa
         val suspeita = valor.isNaN() || valor.isInfinite() || (f != null && valor !in f)
         try {
-            csv.write(
-                String.format(
-                    Locale.US, "%.3f;%s;%.3f;%s;0;0;%s\n",
-                    seg(), p.nome, valor, p.unidade, if (suspeita) "suspeita" else "",
-                ),
-            )
+            escreverLinha(p.nome, valor, p.unidade, if (suspeita) "suspeita" else "")
         } catch (_: IOException) {
             return suspeita
         }
@@ -67,6 +66,23 @@ class Recorder(val dir: File, val base: String, private val relogio: () -> Long)
             if (valor > r.max) r.max = valor
         }
         return suspeita
+    }
+
+    private fun escreverLinha(nome: String, valor: Double, unidade: String, flag: String) {
+        val pos = fontePosicao?.invoke()
+        val lat = if (pos != null) String.format(Locale.US, "%.6f", pos[0]) else "0"
+        val lon = if (pos != null) String.format(Locale.US, "%.6f", pos[1]) else "0"
+        csv.write(String.format(Locale.US, "%.3f;%s;%.3f;%s;%s;%s;%s\n", seg(), nome, valor, unidade, lat, lon, flag))
+    }
+
+    /** Linha que não vem de um PID (GPS): entra no CSV, fora do resumo por PID. */
+    @Synchronized
+    fun extra(nome: String, unidade: String, valor: Double) {
+        try {
+            escreverLinha(nome, valor, unidade, "")
+            linhas++
+        } catch (_: IOException) {
+        }
     }
 
     @Synchronized
