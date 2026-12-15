@@ -81,3 +81,6 @@ Se o Bluetooth cair, o app volta para "Desconectado" e é preciso conectar de no
 - Parada automática: se a ECU ficar muda por 60 s (ignição desligada na chave), a gravação é fechada e salva, com o evento `PARADA_AUTO`. O app segue conectado, tenta a ECU a cada 15 s e começa uma gravação nova quando o carro for ligado de novo.
 - Tocar em "Parar gravação" desliga o modo automático até reconectar ou tocar em "Iniciar gravação".
 - O app pede a permissão de localização ao abrir.
+
+## 0.3.3
+- Cada pedido só leva PIDs cuja resposta cabe num quadro CAN (7 bytes úteis). Antes, pedidos de 3 PIDs tinham respostas em dois quadros (ex.: rotação + velocidade + MAP = 8 bytes) e o clone perdia o segundo quadro. Na gravação de 15/12 isso apareceu como "Resposta múltipla inesperada" e, depois de uns 40 s, o adaptador ficou mudo (sem diagnóstico nem teste de velocidade antes, o que descarta a hipótese da 0.3.1).

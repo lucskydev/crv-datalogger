@@ -20,6 +20,7 @@ class PidSchedulerTest {
             agora += 150
             val p = s.proximoPedido(agora)
             assertTrue(p.size <= 3)
+            assertTrue(1 + p.sumOf { 1 + it.bytes } <= 7)
             if (p.any { it.soMotor }) { assertEquals(1, p.size); sozinhos++ }
             p.forEach { s.ok(it.id, agora) }
         }

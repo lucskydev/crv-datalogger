@@ -39,7 +39,18 @@ class PidScheduler(
             ultimoSoMotorMs = agora
             return listOf(motor)
         }
-        val livres = ativos.filter { !it.soMotor }.sortedByDescending { atraso(it, agora) }.take(maxPorPedido)
+        // Só pedidos cuja resposta cabe num quadro CAN (7 bytes úteis): 1 do modo + (1 do PID + dados) de cada.
+        // Respostas em vários quadros exigem controle de fluxo do clone ELM327, e foi aí que o adaptador
+        // perdeu quadros e acabou mudo (gravações de 15/12).
+        val livres = ArrayList<PidDef>()
+        var bytes = 1
+        for (p in ativos.filter { !it.soMotor }.sortedByDescending { atraso(it, agora) }) {
+            if (livres.size >= maxPorPedido) break
+            val custo = 1 + p.bytes
+            if (bytes + custo > BYTES_POR_QUADRO) continue
+            livres.add(p)
+            bytes += custo
+        }
         if (livres.isEmpty() && motor != null) {
             ultimoSoMotorMs = agora
             return listOf(motor)
@@ -65,6 +76,7 @@ class PidScheduler(
     }
 
     companion object {
+        const val BYTES_POR_QUADRO = 7
         const val INTERVALO_SO_MOTOR_MS = 1000L
         const val LIMITE_FALHAS = 30
         const val PAUSA_MS = 60_000L
