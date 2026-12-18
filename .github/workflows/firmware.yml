@@ -1,0 +1,67 @@
+name: Compilar firmware
+
+on:
+  push:
+    paths: ['firmware/**', '.github/workflows/firmware.yml']
+  workflow_dispatch:
+    inputs:
+      versao:
+        description: 'Para criar uma release, informe a tag (ex.: fw-can-v0.1.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: firmware/can-bridge
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+
+      - name: Teste do protocolo SLCAN (no PC)
+        run: |
+          g++ -std=c++11 -Wall -Wextra -I src test/test_slcan.cpp src/slcan.cpp -o /tmp/test_slcan
+          /tmp/test_slcan
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: PlatformIO
+        run: pip install platformio
+
+      - name: Compilar
+        run: pio run
+
+      # Junta bootloader, partições, boot_app0 e aplicação num arquivo só, para gravar em 0x0.
+      - name: Imagem completa
+        run: |
+          B=.pio/build/esp32dev
+          BOOT0=$(find ~/.platformio/packages/framework-arduinoespressif32/tools/partitions -name boot_app0.bin | head -n1)
+          python -m esptool --chip esp32 merge_bin -o "$B/can-bridge-completo.bin" \
+            --flash_mode dio --flash_freq 40m --flash_size 4MB \
+            0x1000 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$BOOT0" 0x10000 "$B/firmware.bin"
+          ls -l "$B"/*.bin
+
+      - name: Publicar firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: can-bridge-firmware
+          path: firmware/can-bridge/.pio/build/esp32dev/can-bridge-completo.bin
+
+      - name: Criar release
+        if: inputs.versao != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.versao }}
+        run: |
+          cp .pio/build/esp32dev/can-bridge-completo.bin "can-bridge-${TAG}.bin"
+          gh release create "$TAG" "can-bridge-${TAG}.bin" --target "$GITHUB_SHA" \
+            --title "Ponte CAN ESP32 ${TAG}" \
+            --notes "Firmware SLCAN para ESP32 DevKit + SN65HVD230 (TX=GPIO25, RX=GPIO26). Só escuta por padrão. Gravar em 0x0 (veja firmware/can-bridge/README.md)."
