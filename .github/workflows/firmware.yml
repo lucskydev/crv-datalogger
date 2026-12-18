@@ -34,7 +34,7 @@ jobs:
           python-version: '3.11'
 
       - name: PlatformIO
-        run: pip install platformio
+        run: pip install platformio esptool==4.7.0
 
       - name: Compilar
         run: pio run
