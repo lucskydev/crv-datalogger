@@ -14,16 +14,22 @@ Transforma um ESP32 DevKit (ESP-WROOM-32) com transceptor SN65HVD230 numa interf
 CANH → pino 6 do conector OBD, CANL → pino 14, GND → pino 5 (ou 4). Tire o resistor R2 ("121") do módulo.
 Notebook na bateria.
 
+## Preparar o Linux (Debian, Ubuntu, LMDE)
+    sudo apt install can-utils esptool
+    sudo usermod -aG dialout $USER       # depois saia da sessão e entre de novo
+    sudo apt remove brltty               # só se /dev/ttyUSB0 sumir logo depois de plugar
+
+O Debian 13 / LMDE 7 bloqueia `pip install` global; use o `esptool` do apt (ou `pipx install esptool`).
+
 ## Gravar o firmware
 Baixe `can-bridge-<versão>.bin` da release e grave em 0x0:
 
-    pip install esptool
-    python -m esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash 0x0 can-bridge-<versão>.bin
+    esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash 0x0 can-bridge-<versão>.bin
 
-Se não entrar em modo de gravação, segure o botão BOOT enquanto aparece "Connecting...".
+(Se o comando não existir, tente `esptool.py`.) Se não entrar em modo de gravação, segure o botão BOOT enquanto aparece "Connecting...".
+Alternativas: o `esptool` que o Arduino IDE instala em `~/.arduino15/packages/esp32/tools/esptool_py/`, ou um gravador no navegador (Chromium/Chrome).
 
 ## Usar no Linux
-    sudo apt install can-utils
     ./scripts/ponte-can.sh /dev/ttyUSB0
     candump -L can0 | tee carro.log      # grava tudo, com hora
     candump -ta can0                       # ver ao vivo
