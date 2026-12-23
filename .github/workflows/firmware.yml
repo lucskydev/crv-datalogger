@@ -6,7 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       versao:
-        description: 'Para criar uma release, informe a tag (ex.: fw-can-v0.1.0)'
+        description: 'Para criar uma release da ponte, informe a tag (ex.: fw-can-v0.1.0)'
+        required: false
+        default: ''
+      versao_logger:
+        description: 'Para criar uma release do logger autônomo, informe a tag (ex.: fw-logger-v0.1.0)'
         required: false
         default: ''
 
@@ -65,3 +69,54 @@ jobs:
           gh release create "$TAG" "can-bridge-${TAG}.bin" --target "$GITHUB_SHA" \
             --title "Ponte CAN ESP32 ${TAG}" \
             --notes "Firmware SLCAN para ESP32 DevKit + SN65HVD230 (TX=GPIO25, RX=GPIO26). Só escuta por padrão. Gravar em 0x0 (veja firmware/can-bridge/README.md)."
+
+  logger:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: firmware/can-logger
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+
+      - name: Teste das funções do logger (no PC)
+        run: |
+          g++ -std=c++11 -Wall -Wextra -I src test/test_formato.cpp src/formato.cpp -o /tmp/test_formato
+          /tmp/test_formato
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: PlatformIO
+        run: pip install platformio esptool==4.7.0
+
+      - name: Compilar
+        run: pio run
+
+      - name: Imagem completa
+        run: |
+          B=.pio/build/esp32dev
+          BOOT0=$(find ~/.platformio/packages/framework-arduinoespressif32/tools/partitions -name boot_app0.bin | head -n1)
+          python -m esptool --chip esp32 merge_bin -o "$B/can-logger-completo.bin" \
+            --flash_mode dio --flash_freq 40m --flash_size 4MB \
+            0x1000 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$BOOT0" 0x10000 "$B/firmware.bin"
+          ls -l "$B"/*.bin
+
+      - name: Publicar firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: can-logger-firmware
+          path: firmware/can-logger/.pio/build/esp32dev/can-logger-completo.bin
+
+      - name: Criar release
+        if: inputs.versao_logger != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.versao_logger }}
+        run: |
+          cp .pio/build/esp32dev/can-logger-completo.bin "can-logger-${TAG}.bin"
+          gh release create "$TAG" "can-logger-${TAG}.bin" --target "$GITHUB_SHA" \
+            --title "Logger CAN autônomo ${TAG}" \
+            --notes "Firmware do logger autônomo (ESP32 + SN65HVD230 + microSD + DS3231 + OLED + botão). Só escuta. Gravar em 0x0 (veja firmware/can-logger/README.md)."

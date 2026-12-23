@@ -1,0 +1,49 @@
+# Logger CAN autônomo (ESP32)
+
+Grava no cartão microSD tudo o que passa no barramento CAN do CR-V, sem notebook. **Só escuta**: o ESP32 usa o modo listen-only e nunca transmite.
+
+Esquema de ligação completo: documento `crv-logger-ligacao` do Project. Resumo:
+
+| Módulo | Ligação |
+|---|---|
+| SN65HVD230 | CTX → GPIO 25, CRX → GPIO 26, CANH/CANL → OBD pinos 6/14, GND → OBD pino 5 |
+| microSD (shield Wemos) | SCK → GPIO 18, MISO → GPIO 19, MOSI → GPIO 23, CS → GPIO 5 |
+| OLED e RTC DS3231 (I2C) | SDA → GPIO 21, SCL → GPIO 22 |
+| Botão | GPIO 4 e GND (pull-up interno) |
+
+Tudo a 3,3 V. Alimentação pelo micro-USB (powerbank).
+
+## Gravar
+Baixe `can-logger-<versão>.bin` e grave em 0x0 (mesmo procedimento da ponte; veja `../can-bridge/README.md`):
+
+    esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash 0x0 can-logger-<versão>.bin
+
+## Primeira vez: acertar a hora
+O RTC vem sem hora. Com o ESP32 no USB do notebook:
+
+    ./scripts/acertar-relogio.sh /dev/ttyUSB0
+
+O script envia `T<epoch>` (hora UTC do notebook). A tela mostra a hora local (fuso `FUSO_SEG`, padrão -3 h, em `platformio.ini`). A pilha do DS3231 guarda a hora com o aparelho desligado; só precisa repetir se a tela mostrar "HORA INVALIDA".
+
+## Tela (OLED 128x64)
+Versão, hora local, quadros por segundo, arquivo atual, tamanho, cartão, perdas e erros de SD, número de marcas. Se a imagem sair com lixo ou deslocada, o módulo deve ser SH1106: ative `-DOLED_SH1106` em `platformio.ini`.
+
+## Arquivos no cartão
+- `DDHHMMSS.LOG`: um arquivo por "viagem", com o dia, hora, minuto e segundo (hora local) do primeiro quadro. Abre quando o barramento acorda e fecha depois de 10 s de silêncio. Se a hora estiver inválida, usa `S0000001.LOG`, `S0000002.LOG`...
+- `MARCAS.TXT`: cada aperto no botão vira uma linha `numero;hora_local;epoch_utc;arquivo_log`. O `epoch_utc` é do mesmo relógio dos quadros, então dá para achar o instante exato no `.LOG`. Ao fechar cada log, uma linha `# fechado ...` registra quadros, bytes e perdas.
+
+Formato do `.LOG` (igual ao `candump -L`, tempo em UTC): `(1798015632.123456) can0 17C#0123456789ABCDEF`. Serve direto nas ferramentas já usadas (`canplayer`, scripts de análise).
+
+## Robustez
+- Buffer de 96 KB entre o CAN e o cartão absorve as pausas do SD. Se estourar, a contagem de perdas na tela sobe.
+- Dados são sincronizados no cartão a cada 1 s: se cortarem a energia, perde-se no máximo 1 s.
+- Se o cartão falhar, o logger tenta remontá-lo a cada 2 s e abre um arquivo novo.
+- O carimbo de tempo é do instante em que a tarefa lê o quadro (erro de alguns décimos de ms). O relógio interno é alinhado ao RTC na partida; a deriva típica é menor que 0,1 s por hora.
+
+## Serial (115200 baud)
+`T<epoch>` acerta o RTC, `?` mostra o estado. A cada 5 s o firmware imprime uma linha de estado.
+
+## Teste no PC
+    g++ -std=c++11 -I src test/test_formato.cpp src/formato.cpp -o /tmp/test_formato && /tmp/test_formato
+
+Compilado pelo GitHub Actions (`firmware.yml`, job `logger`). Ainda não testado com o hardware.
