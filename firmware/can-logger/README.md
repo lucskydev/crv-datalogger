@@ -26,7 +26,7 @@ O RTC vem sem hora. Com o ESP32 no USB do notebook:
 O script envia `T<epoch>` (hora UTC do notebook). A tela mostra a hora local (fuso `FUSO_SEG`, padrão -3 h, em `platformio.ini`). A pilha do DS3231 guarda a hora com o aparelho desligado; só precisa repetir se a tela mostrar "HORA INVALIDA".
 
 ## Tela (OLED 128x64)
-Versão, hora local, quadros por segundo, arquivo atual, tamanho, cartão, perdas e erros de SD, número de marcas. Se a imagem sair com lixo ou deslocada, o módulo deve ser SH1106: ative `-DOLED_SH1106` em `platformio.ini`.
+Versão, hora local, quadros por segundo, arquivo atual, tamanho, cartão, perdas e erros de SD, número de marcas. O padrão é o driver SH1106 (`-DOLED_SH1106` em `platformio.ini`), que serviu na tela do Luc. Se a imagem sair deslocada ou com lixo na borda, tire essa linha para usar o driver SSD1306.
 
 ## Arquivos no cartão
 - `DDHHMMSS.LOG`: um arquivo por "viagem", com o dia, hora, minuto e segundo (hora local) do primeiro quadro. Abre quando o barramento acorda e fecha depois de 10 s de silêncio. Se a hora estiver inválida, usa `S0000001.LOG`, `S0000002.LOG`...
