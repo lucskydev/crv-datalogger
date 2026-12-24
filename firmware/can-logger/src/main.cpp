@@ -47,7 +47,11 @@ static const size_t LOTE_MIN = 2048;            // grava no cartão quando junta
 static const uint32_t LOTE_MAX_MS = 200;        // ...ou depois deste tempo
 static const size_t LOTE_TAM = 8192;
 static const uint32_t SYNC_MS = 1000;           // fsync: no máximo 1 s de dados em risco se tirarem da tomada
-static const uint32_t SILENCIO_FECHA_MS = 10000;  // barramento calado por 10 s: fecha o arquivo
+static const uint32_t SILENCIO_FECHA_MS = 10000;  // barramento ocioso por 10 s: fecha o arquivo
+// "Barramento acordado" = pelo menos 30 quadros em 100 ms (300/s). Com a chave desligada o CR-V ainda manda
+// só o quadro 1DC a 50/s por minutos; isso conta como ocioso (visto no teste de 24/12).
+static const uint32_t JANELA_MS = 100;
+static const uint32_t LIMIAR_JANELA = 30;
 static const uint32_t HORA_MINIMA = 1735689600u;  // 2025-01-01: antes disso o RTC é considerado sem hora
 
 #ifdef OLED_SH1106
@@ -282,7 +286,8 @@ static void tarefaSd(void*) {
     char msg[96];
     char caminho[32];
     FILE* f = nullptr;
-    uint32_t ultimaGravacao = millis(), ultimoSync = millis(), ultimaTentativa = 0, ultimaMsg = millis();
+    uint32_t ultimaGravacao = millis(), ultimoSync = millis(), ultimaTentativa = 0, ultimaAtividade = millis();
+    uint32_t inicioJanela = millis(), contJanela = 0;
     bool sujo = false;
 
     for (;;) {
@@ -305,7 +310,11 @@ static void tarefaSd(void*) {
         // Junta mensagens do buffer num lote
         size_t n = xMessageBufferReceive(anel, msg, sizeof msg, pdMS_TO_TICKS(50));
         while (n > 0) {
-            if (!f) {
+            contJanela++;
+            if (!f && contJanela < LIMIAR_JANELA) {
+                // ocioso e sem arquivo: guarda só até a janela fechar (se for tráfego de verdade, entra no arquivo)
+            } else if (!f) {
+                ultimaAtividade = millis();
                 f = abrirLog(caminho, sizeof caminho);
                 if (!f) {
                     sdErros++;
@@ -318,11 +327,23 @@ static void tarefaSd(void*) {
             memcpy(lote + nl, msg, n);
             nl += n;
             quadrosLote++;
-            ultimaMsg = millis();
             if (nl >= LOTE_TAM) break;
             n = xMessageBufferReceive(anel, msg, sizeof msg, 0);
         }
         if (!sdOk) continue;
+
+        {
+            const uint32_t agora = millis();
+            if (agora - inicioJanela >= JANELA_MS) {
+                if (contJanela >= LIMIAR_JANELA) ultimaAtividade = agora;
+                contJanela = 0;
+                inicioJanela = agora;
+                if (!f) {  // sem arquivo e sem tráfego de verdade: descarta o que juntou
+                    nl = 0;
+                    quadrosLote = 0;
+                }
+            }
+        }
 
         if (nl > 0 && f && (nl >= LOTE_MIN || millis() - ultimaGravacao >= LOTE_MAX_MS)) {
             const size_t g = fwrite(lote, 1, nl, f);
@@ -351,7 +372,7 @@ static void tarefaSd(void*) {
             sujo = false;
         }
 
-        if (f && nl == 0 && millis() - ultimaMsg >= SILENCIO_FECHA_MS) {
+        if (f && nl == 0 && millis() - ultimaAtividade >= SILENCIO_FECHA_MS) {
             fecharLog(f);
             sujo = false;
         }

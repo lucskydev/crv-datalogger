@@ -29,7 +29,7 @@ O script envia `T<epoch>` (hora UTC do notebook). A tela mostra a hora local (fu
 Versão, hora local, quadros por segundo, arquivo atual, tamanho, cartão, perdas e erros de SD, número de marcas. O padrão é o driver SH1106 (`-DOLED_SH1106` em `platformio.ini`), que serviu na tela do Luc. Se a imagem sair deslocada ou com lixo na borda, tire essa linha para usar o driver SSD1306.
 
 ## Arquivos no cartão
-- `DDHHMMSS.LOG`: um arquivo por "viagem", com o dia, hora, minuto e segundo (hora local) do primeiro quadro. Abre quando o barramento acorda e fecha depois de 10 s de silêncio. Se a hora estiver inválida, usa `S0000001.LOG`, `S0000002.LOG`...
+- `DDHHMMSS.LOG`: um arquivo por "viagem", com o dia, hora, minuto e segundo (hora local) do primeiro quadro. Abre quando o barramento acorda (mais de 300 quadros/s) e fecha depois de 10 s abaixo disso. Com a chave desligada o CR-V continua mandando só o quadro `1DC` a 50/s por minutos; isso conta como ocioso. Se a hora estiver inválida, usa `S0000001.LOG`, `S0000002.LOG`...
 - `MARCAS.TXT`: cada aperto no botão vira uma linha `numero;hora_local;epoch_utc;arquivo_log`. O `epoch_utc` é do mesmo relógio dos quadros, então dá para achar o instante exato no `.LOG`. Ao fechar cada log, uma linha `# fechado ...` registra quadros, bytes e perdas.
 
 Formato do `.LOG` (igual ao `candump -L`, tempo em UTC): `(1798015632.123456) can0 17C#0123456789ABCDEF`. Serve direto nas ferramentas já usadas (`canplayer`, scripts de análise).
