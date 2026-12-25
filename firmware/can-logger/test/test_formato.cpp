@@ -75,6 +75,36 @@ int main() {
     nomeArquivo(nome, sizeof nome, d, "LOG");
     CHECA(strcmp(nome, "23054712.LOG") == 0);
 
+    // Marcha estimada
+    {
+        EstadoMarcha m = {0, 0, 0};
+        CHECA(marchaEstimada(m, 0x01, 0, 0, 0) == 'P');
+        CHECA(marchaEstimada(m, 0x02, 900, 3, 0) == 'R');
+        CHECA(marchaEstimada(m, 0x04, 900, 0, 0) == 'N');
+        CHECA(marchaEstimada(m, 0x00, 2000, 50, 0) == 0);
+        CHECA(marchaEstimada(m, 0x08, 750, 0, 0) == 'D');
+        CHECA(marchaEstimada(m, 0x08, 800, 3.9f, 0) == 'D');
+        // arrancada: 1ª a 10 km/h com 1000 rpm (relação 100)
+        CHECA(marchaEstimada(m, 0x08, 1000, 10, 100) == '1');
+        // passa a 2ª: só depois de 0,4 s estável
+        CHECA(marchaEstimada(m, 0x08, 1700, 25, 200) == '1');
+        CHECA(marchaEstimada(m, 0x08, 1700, 25, 400) == '1');
+        CHECA(marchaEstimada(m, 0x08, 1700, 25, 700) == '2');
+        // piscada curta não troca
+        CHECA(marchaEstimada(m, 0x08, 1700, 45, 800) == '2');
+        CHECA(marchaEstimada(m, 0x08, 1700, 25, 900) == '2');
+        // marcha lenta em movimento: desconhecido
+        CHECA(marchaEstimada(m, 0x08, 850, 40, 1000) == 0);
+        // 4ª e 5ª em cruzeiro (rpm por km/h: 26 e 19,5)
+        EstadoMarcha q = {0, 0, 0};
+        CHECA(marchaEstimada(q, 0x08, 2080, 80, 0) == '4');
+        CHECA(marchaEstimada(q, 0x08, 1950, 100, 1000) == '4');
+        CHECA(marchaEstimada(q, 0x08, 1950, 100, 1500) == '5');
+        // 3ª com escorregamento (relação 44) continua 3ª
+        EstadoMarcha t = {0, 0, 0};
+        CHECA(marchaEstimada(t, 0x08, 1760, 40, 0) == '3');
+    }
+
     if (falhas == 0) printf("Tudo certo.\n");
     return falhas ? 1 : 0;
 }

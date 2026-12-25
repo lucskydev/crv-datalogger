@@ -107,4 +107,47 @@ void nomeArquivo(char* saida, size_t n, const Data& l, const char* extensao) {
     snprintf(saida, n, "%02u%02u%02u%02u.%s", l.dia, l.hora, l.minuto, l.segundo, extensao);
 }
 
+char marchaEstimada(EstadoMarcha& e, uint8_t seletor, float rpm, float kmh, uint32_t agoraMs) {
+    static const float FRONTEIRA[4] = {22.5f, 35.0f, 54.0f, 86.0f};  // 5/4, 4/3, 3/2 e 2/1, em rpm por km/h
+    if (seletor == 0x01) {
+        e.atual = e.candidata = 0;
+        return 'P';
+    }
+    if (seletor == 0x02) {
+        e.atual = e.candidata = 0;
+        return 'R';
+    }
+    if (seletor == 0x04) {
+        e.atual = e.candidata = 0;
+        return 'N';
+    }
+    if (seletor != 0x08) return 0;
+    if (kmh < 4.0f) {
+        e.atual = e.candidata = 0;
+        return 'D';
+    }
+    if (rpm < 950.0f) return 0;  // perto da marcha lenta o conversor desacopla e a relação não diz a marcha
+    const float r = rpm / kmh;
+    char c;
+    if (r < FRONTEIRA[0]) c = '5';
+    else if (r < FRONTEIRA[1]) c = '4';
+    else if (r < FRONTEIRA[2]) c = '3';
+    else if (r < FRONTEIRA[3]) c = '2';
+    else c = '1';
+    if (e.atual == 0) {
+        e.atual = e.candidata = c;
+        e.desdeMs = agoraMs;
+    } else if (c == e.atual) {
+        e.candidata = c;
+    } else {
+        if (c != e.candidata) {
+            e.candidata = c;
+            e.desdeMs = agoraMs;
+        } else if (agoraMs - e.desdeMs >= 400) {
+            e.atual = c;  // só troca depois de 0,4 s estável, para não piscar
+        }
+    }
+    return e.atual;
+}
+
 }  // namespace formato
