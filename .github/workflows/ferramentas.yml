@@ -10,3 +10,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 tools/resumo-viagem/teste_resumo.py
+  extrair-trecho:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/extrair-trecho/teste_extrair.py
