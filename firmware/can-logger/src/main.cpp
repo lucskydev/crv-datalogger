@@ -22,8 +22,8 @@
 #include "freertos/queue.h"
 #include "formato.h"
 
-#define VERSAO "0.2.0"
-#define VERSAO_TELA "v0.2"
+#define VERSAO "0.2.1"
+#define VERSAO_TELA "v0.2.1"
 
 #ifndef CAN_TX
 #define CAN_TX 25
@@ -421,17 +421,22 @@ static void tarefaSd(void*) {
 }
 
 // ---------- tela ----------
-// Código dos glifos desenhados à mão (a fonte não tem ª nem °)
-static const char GLIFO_ORD = 1;  // ª
-static const char GLIFO_GRAU = 2;  // °
-
+// Layout (OLED 128x64 = 16 colunas x 8 linhas de ladrilhos de 8 px):
+//   linhas 0-2  letras grandes (16x24 px): marcha, temperatura da água, grau e número da marca
+//   linha 3     data, hora com segundos
+//   linha 4     CAN
+//   linha 5     cartão e tamanho do arquivo atual
+//   linha 6     nome do arquivo
+//   linha 7     erros e versão
 static char ultimaLinha[8][20];
+static char ultimoTopo[24];
 
 static void linhaTela(uint8_t linha, const char* texto) {
     char b[20];
     snprintf(b, sizeof b, "%-16.16s", texto);
     if (strcmp(b, ultimaLinha[linha]) == 0) return;
     strcpy(ultimaLinha[linha], b);
+    oled.setFont(u8x8_font_chroma48medium8_r);
     oled.drawString(0, linha, b);
 }
 
@@ -440,68 +445,30 @@ static bool temI2c(uint8_t endereco) {
     return Wire.endTransmission() == 0;
 }
 
-// Bitmaps 8x8, uma linha por byte (bit 7 = coluna da esquerda)
-static const uint8_t BMP_ORD[8] = {0x30, 0x08, 0x38, 0x48, 0x38, 0x00, 0x78, 0x00};   // ª
-static const uint8_t BMP_GRAU[8] = {0x60, 0x90, 0x90, 0x60, 0x00, 0x00, 0x00, 0x00};  // °
+// Ladrilhos 8x8 (um byte por coluna, bit 0 = linha de cima) do símbolo de grau, em 3 ladrilhos de altura
+static const uint8_t LADRILHO_GRAU[8] = {0x00, 0x3C, 0x42, 0x42, 0x42, 0x42, 0x3C, 0x00};
+static const uint8_t LADRILHO_VAZIO[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 
-// Converte linhas em colunas (formato de ladrilho do u8x8: byte = coluna, bit 0 = linha de cima)
-static void linhasParaColunas(const uint8_t* lin, uint8_t* col) {
-    for (int c = 0; c < 8; c++) {
-        uint8_t v = 0;
-        for (int r = 0; r < 8; r++)
-            if (lin[r] & (0x80 >> c)) v |= (uint8_t)(1 << r);
-        col[c] = v;
-    }
-}
-
-// Escala um ladrilho 8x8 para 2x2 ladrilhos (16x16 pixels) e desenha na posição (x, y) em ladrilhos
-static void desenharGlifo2x2(uint8_t x, uint8_t y, const uint8_t* bmpLinhas) {
-    uint8_t col[8];
-    linhasParaColunas(bmpLinhas, col);
-    for (uint8_t ty = 0; ty < 2; ty++) {
-        for (uint8_t tx = 0; tx < 2; tx++) {
-            uint8_t tile[8];
-            for (int i = 0; i < 8; i++) {
-                const uint8_t c = col[tx * 4 + i / 2];  // cada coluna de origem vira duas
-                uint8_t v = 0;
-                for (int k = 0; k < 4; k++)  // cada linha de origem vira duas
-                    if (c & (1 << (ty * 4 + k))) v |= (uint8_t)(3 << (2 * k));
-                tile[i] = v;
-            }
-            oled.drawTile(x + tx, y + ty, 1, tile);
-        }
-    }
-}
-
-static char ultimaGrande[12];
-
-// Linha 6: tamanho dobrado (8 caracteres no máximo), centralizada
-static void linhaGrande(const char* texto) {
-    if (strcmp(texto, ultimaGrande) == 0) return;
-    strncpy(ultimaGrande, texto, sizeof ultimaGrande - 1);
-    ultimaGrande[sizeof ultimaGrande - 1] = 0;
-    char b[9];
-    snprintf(b, sizeof b, "%-8.8s", texto);
-    for (int i = 0; i < 8; i++) {
-        const uint8_t x = (uint8_t)(i * 2);
-        if (b[i] == GLIFO_ORD) desenharGlifo2x2(x, 6, BMP_ORD);
-        else if (b[i] == GLIFO_GRAU) desenharGlifo2x2(x, 6, BMP_GRAU);
-        else {
-            char um[2] = {b[i], 0};
-            oled.draw2x2String(x, 6, um);
-        }
-    }
-}
-
-static char ultimaAlta[20];
-
-// Linha 5: letras com o dobro da altura (1x2), 16 caracteres
-static void linhaAlta(const char* texto) {
-    char b[20];
-    snprintf(b, sizeof b, "%-16.16s", texto);
-    if (strcmp(b, ultimaAlta) == 0) return;
-    strcpy(ultimaAlta, b);
-    oled.draw1x2String(0, 4, b);
+// Linhas 0 a 2: "P 101° 35" com letras de 16x24 px.
+// Colunas (em ladrilhos): marcha 0-1, temperatura 3-8, grau 9, número da marca 11-14.
+static void linhaTopo(char marcha, bool aguaOk, int agua, unsigned marcas) {
+    char b[24];
+    char t[6];
+    if (aguaOk) snprintf(t, sizeof t, "%3d", agua);
+    else snprintf(t, sizeof t, "---");
+    snprintf(b, sizeof b, "%c|%s|%2u", marcha ? marcha : '-', t, marcas > 99 ? 99u : marcas);
+    if (strcmp(b, ultimoTopo) == 0) return;
+    strcpy(ultimoTopo, b);
+    oled.setFont(u8x8_font_profont29_2x3_r);
+    char um[2] = {marcha ? marcha : '-', 0};
+    oled.drawString(0, 0, um);
+    oled.drawString(3, 0, t);
+    char m[4];
+    snprintf(m, sizeof m, "%2u", marcas > 99 ? 99u : marcas);
+    oled.drawString(11, 0, m);
+    oled.drawTile(9, 0, 1, LADRILHO_GRAU);
+    oled.drawTile(9, 1, 1, LADRILHO_VAZIO);
+    oled.drawTile(9, 2, 1, LADRILHO_VAZIO);
 }
 
 static bool telaPrincipal = false;
@@ -510,59 +477,51 @@ static void atualizarTela(uint32_t fps, char marcha) {
     if (!telaPrincipal) {  // sai da tela de abertura
         oled.clear();
         memset(ultimaLinha, 0, sizeof ultimaLinha);
-        ultimaAlta[0] = 0;
-        ultimaGrande[0] = 0;
+        ultimoTopo[0] = 0;
         telaPrincipal = true;
     }
     char b[24];
-    // 1: data, hora e versão
+    // 0-2: marcha estimada, temperatura da água e número da marca
+    const uint32_t agora = millis();
+    const bool aguaOk = (msAgua != 0 && agora - msAgua < SINAL_VALIDO_MS);
+    linhaTopo(marcha, aguaOk, (int)sinalAgua - 40, (unsigned)marcas);
+    // 3: data e hora com segundos
     if (horaValida) {
         formato::Data d;
         formato::dataDeEpoch(epochLocal(agoraUs()), d);
-        snprintf(b, sizeof b, "%02u/%02u %02u:%02u " VERSAO_TELA, d.dia, d.mes, d.hora, d.minuto);
+        snprintf(b, sizeof b, "%02u/%02u %02u:%02u:%02u", d.dia, d.mes, d.hora, d.minuto, d.segundo);
     } else {
-        snprintf(b, sizeof b, "%-11s " VERSAO_TELA, "SEM HORA");
+        snprintf(b, sizeof b, "SEM HORA");
     }
-    linhaTela(0, b);
-    // 2: CAN
+    linhaTela(3, b);
+    // 4: CAN
     if (!canOk) snprintf(b, sizeof b, "CAN FALHOU");
     else if (fps > 0) snprintf(b, sizeof b, "CAN %u fps", (unsigned)fps);
     else snprintf(b, sizeof b, "CAN sem sinal");
-    linhaTela(1, b);
-    // 3: cartão e tamanho do arquivo atual
+    linhaTela(4, b);
+    // 5: cartão e tamanho do arquivo atual
     if (sdOk) snprintf(b, sizeof b, "SD: Ok - %u MB", (unsigned)(tamanhoArq / (1024 * 1024)));
     else snprintf(b, sizeof b, "SD: ERRO");
-    linhaTela(2, b);
-    // 4: nome do arquivo
+    linhaTela(5, b);
+    // 6: nome do arquivo
     if (nomeArq[0]) {
         char n[16];
         size_t i = 0;
         for (; nomeArq[i] && i < sizeof n - 1; i++) n[i] = (char)tolower((unsigned char)nomeArq[i]);
         n[i] = 0;
-        linhaTela(3, n);
+        linhaTela(6, n);
     } else {
-        linhaTela(3, "aguardando CAN");
+        linhaTela(6, "aguardando CAN");
     }
-    // 5: erros (perdas de quadros + falhas do cartão) e marcas
+    // 7: erros (perdas de quadros + falhas do cartão) e versão
     const uint32_t erros = perdasAnel + perdasHw + sdErros;
     char e[8];
     if (erros > 99) snprintf(e, sizeof e, "+99");
-    else snprintf(e, sizeof e, "%2u", (unsigned)erros);
-    snprintf(b, sizeof b, "E:%3s Mrc:%3u", e, (unsigned)(marcas > 999 ? 999 : marcas));
-    linhaAlta(b);
-    // 6: marcha estimada e temperatura do líquido de arrefecimento
-    const uint32_t agora = millis();
-    char g[4] = {marcha ? marcha : '-', 0, 0, 0};
-    int n = 1;
-    if (marcha >= '1' && marcha <= '5') g[n++] = GLIFO_ORD;
-    g[n] = 0;
-    char t[8];
-    if (agora - msAgua < SINAL_VALIDO_MS && msAgua != 0) snprintf(t, sizeof t, "%3d", (int)sinalAgua - 40);
-    else snprintf(t, sizeof t, "---");
-    // gera "4ª 100°" ou "P   85°"
-    char L[12];
-    snprintf(L, sizeof L, "%-2s %s%c", g, t, GLIFO_GRAU);
-    linhaGrande(L);
+    else snprintf(e, sizeof e, "%u", (unsigned)erros);
+    char esq[12];
+    snprintf(esq, sizeof esq, "E:%s", e);
+    snprintf(b, sizeof b, "%-10s%6s", esq, VERSAO_TELA);
+    linhaTela(7, b);
 }
 
 // ---------- serial ----------

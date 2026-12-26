@@ -26,21 +26,21 @@ O RTC vem sem hora. Com o ESP32 no USB do notebook:
 O script envia `T<epoch>` (hora UTC do notebook). A tela mostra a hora local (fuso `FUSO_SEG`, padrão -3 h, em `platformio.ini`). A pilha do DS3231 guarda a hora com o aparelho desligado; só precisa repetir se a tela mostrar "HORA INVALIDA".
 
 ## Tela (OLED 128x64)
-    24/12 11:09 v0.2
+    4 101° 35            (letras grandes, 16x24 px, linhas 1 a 3)
+    26/12 15:50:41
     CAN 1498 fps
     SD: Ok - 120 MB
-    24060935.log
-    E: 40 Mrc: 34        (letras mais altas)
-    4ª 100°              (tamanho dobrado)
+    26154722.log
+    E:+99       v0.2.1
 
-- Linha 1: data e hora locais e versão. Sem hora válida mostra `SEM HORA`.
-- Linha 3: estado do cartão e **tamanho do arquivo atual**. Linha 4: nome do arquivo (ou `aguardando CAN`).
-- Linha 5: `E` soma os erros de gravação e os quadros perdidos (de `+99` em diante mostra `+99`). `Mrc` é o número de marcas do botão.
-- Linha 6: **marcha estimada** e temperatura do líquido de arrefecimento. Em P, R e N mostra a letra; parado em D, `D`; sem dado confiável, `-`. Se o carro não estiver mandando o dado, a temperatura aparece como `---`.
+- **Letras grandes:** marcha estimada, temperatura do líquido de arrefecimento (°C) e número da marca do botão (até 99). Em P, R e N mostra a letra; parado em D, `D`; sem dado confiável, `-`. Se o carro não estiver mandando a temperatura, ela aparece como `---`.
+- Data e hora locais **com segundos**. Sem hora válida mostra `SEM HORA`.
+- Estado do cartão e **tamanho do arquivo atual**, nome do arquivo (ou `aguardando CAN`).
+- Última linha: `E` soma os erros de gravação e os quadros perdidos (de `+99` em diante mostra `+99`) e a versão.
 - O padrão é o driver SH1106 (`-DOLED_SH1106` em `platformio.ini`), que serviu na tela do Luc. Se a imagem sair deslocada ou com lixo na borda, tire essa linha para usar o driver SSD1306.
 
 ### Como a marcha é estimada
-Pela relação rpm por km/h (rpm do ID `17C`, velocidade do ID `158`, seletor do ID `188`). Pelas relações de fábrica (1ª 2,785; 2ª 1,684; 3ª 1,128; 4ª 0,772; 5ª 0,592; diferencial 4,5:1) e pneu 225/65 R17, o esperado é 92, 55, 37, 25,5 e 19,5 rpm por km/h. As fronteiras no código (86, 54, 35 e 22,5) ficam acima do ponto médio porque o conversor de torque escorrega e sobe a relação. A marcha só muda depois de 0,4 s estável. Abaixo de 950 rpm (marcha lenta, conversor desacoplado) e abaixo de 4 km/h não há estimativa. **É uma estimativa**: a 5ª ainda não foi vista nos dados, e a fronteira entre 4ª e 5ª é a menos segura. O log guarda tudo, então dá para refazer a conta depois.
+Pela relação rpm por km/h (rpm do ID `17C`, velocidade do ID `158`, seletor do ID `188`). Pelas relações de fábrica (1ª 2,785; 2ª 1,684; 3ª 1,128; 4ª 0,772; 5ª 0,592; diferencial 4,5:1) e pneu 225/65 R17, o esperado é 92, 55, 37, 25,5 e 19,5 rpm por km/h. As fronteiras no código (86, 54, 35 e 22,5) ficam acima do ponto médio porque o conversor de torque escorrega e sobe a relação. A marcha só muda depois de 0,4 s estável. Abaixo de 950 rpm (marcha lenta, conversor desacoplado) e abaixo de 4 km/h não há estimativa. **É uma estimativa**: na viagem de 26/12 os agrupamentos das 5 marchas apareceram bem separados, e a fronteira entre 4ª e 5ª (22,5) é a que mais oscila. O log guarda tudo, então dá para refazer a conta depois.
 
 ## Arquivos no cartão
 - `DDHHMMSS.LOG`: um arquivo por "viagem", com o dia, hora, minuto e segundo (hora local) do primeiro quadro. Abre quando o barramento acorda (mais de 300 quadros/s) e fecha depois de 10 s abaixo disso. Com a chave desligada o CR-V continua mandando só o quadro `1DC` a 50/s por minutos; isso conta como ocioso. Se a hora estiver inválida, usa `S0000001.LOG`, `S0000002.LOG`...
