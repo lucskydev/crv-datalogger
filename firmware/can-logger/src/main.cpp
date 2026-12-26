@@ -446,8 +446,8 @@ static bool temI2c(uint8_t endereco) {
 }
 
 // Ladrilhos 8x8 (um byte por coluna, bit 0 = linha de cima) do símbolo de grau, em 3 ladrilhos de altura
-static const uint8_t LADRILHO_GRAU[8] = {0x00, 0x3C, 0x42, 0x42, 0x42, 0x42, 0x3C, 0x00};
-static const uint8_t LADRILHO_VAZIO[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+static uint8_t LADRILHO_GRAU[8] = {0x00, 0x3C, 0x42, 0x42, 0x42, 0x42, 0x3C, 0x00};
+static uint8_t LADRILHO_VAZIO[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 
 // Linhas 0 a 2: "P 101° 35" com letras de 16x24 px.
 // Colunas (em ladrilhos): marcha 0-1, temperatura 3-8, grau 9, número da marca 11-14.
