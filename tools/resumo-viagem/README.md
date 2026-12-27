@@ -14,6 +14,7 @@ Só usa a biblioteca padrão do Python 3. Com numpy (`sudo apt install python3-n
 
 - `resumo.txt`: visão geral (distância, velocidades, rpm, temperaturas, marchas, saúde do barramento)
 - `sinais_1hz.csv`: sinais decodificados, 1 linha por segundo (com colunas `gps_*` se houver GPX)
+- `obd_1hz.csv` (só com firmware 0.3 ou mais novo): valores decodificados das consultas OBD do logger, 1 linha por segundo, e no `resumo.txt` uma tabela por PID. Quadros de 29 bits (pedidos `18DB33F1` e respostas `18DAF1xx`) não entram na checagem de checksum.
 - `bytes_por_minuto.csv`, `saude_por_minuto.csv`, `eventos.csv`, `meta.json`, `MARCAS.TXT`
 - `trechos/*.LOG`: trechos brutos de ±10 s ao redor de marcas, anomalias, acelerações/frenagens fortes, picos de rpm, temperatura máxima e trocas de marcha sob carga
 

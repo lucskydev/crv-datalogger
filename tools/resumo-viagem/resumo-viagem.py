@@ -28,7 +28,7 @@ try:
 except Exception:  # numpy é opcional
     np = None
 
-VERSAO_SCRIPT = "1.0"
+VERSAO_SCRIPT = "1.1"
 
 # Período nominal de cada ID (ms), medido em 22/12 e 25/12/2026
 NOMINAL_MS = {
@@ -45,6 +45,22 @@ SELETOR = {1: "P", 2: "R", 4: "N", 8: "D"}
 
 # soma dos dois nibbles de cada byte, para a conferência do checksum Honda em C puro
 NIB = bytes(((b >> 4) + (b & 0xF)) for b in range(256))
+
+
+# Consultas OBD feitas pelo logger a partir do firmware 0.3 (quadros de 29 bits). Mesmas fórmulas do firmware.
+OBD_PIDS = [  # pid, nome da coluna, fórmula (A, B = bytes de dados)
+    (0x05, "agua_c", lambda a, b: a - 40), (0x04, "carga_pct", lambda a, b: a * 100.0 / 255),
+    (0x11, "borboleta_pct", lambda a, b: a * 100.0 / 255), (0x49, "pedal_d_pct", lambda a, b: a * 100.0 / 255),
+    (0x4A, "pedal_e_pct", lambda a, b: a * 100.0 / 255), (0x0B, "map_kpa", lambda a, b: a),
+    (0x10, "maf_gs", lambda a, b: (a * 256 + b) / 100.0), (0x06, "stft_pct", lambda a, b: (a - 128) * 100.0 / 128),
+    (0x34, "lambda", lambda a, b: (a * 256 + b) / 32768.0), (0x0E, "avanco_graus", lambda a, b: a / 2.0 - 64),
+    (0x0F, "ar_adm_c", lambda a, b: a - 40), (0x42, "tensao_v", lambda a, b: (a * 256 + b) / 1000.0),
+    (0x33, "baro_kpa", lambda a, b: a), (0x3C, "catalisador_c", lambda a, b: (a * 256 + b) / 10.0 - 40),
+    (0x1F, "tempo_partida_s", lambda a, b: a * 256 + b), (0x0C, "rpm_obd", lambda a, b: (a * 256 + b) / 4.0),
+    (0x0D, "vel_obd_kmh", lambda a, b: a),
+]
+OBD_POR_PID = {pid: (nome, f) for pid, nome, f in OBD_PIDS}
+OBD_COMBYTES2 = {0x10, 0x34, 0x3C, 0x42, 0x1F, 0x0C}
 
 
 def soma_nibbles_id(idstr):
@@ -126,6 +142,10 @@ class Resumo:
         self.total_quadros = 0
         self.idx = []  # (segundo, indice_arquivo, deslocamento) no primeiro quadro de cada segundo
         self.rows1 = []
+        self.obd = {}          # segundo -> {pid: (valor, ecu)}
+        self.obd_pedidos = {}  # pid -> pedidos
+        self.obd_resp = {}     # pid -> respostas (de qualquer ECU)
+        self.obd_ecu = {}      # ecu -> respostas
         self.stats_csv = io.StringIO()
         self.saude_csv = io.StringIO()
         self.w_stats = csv.writer(self.stats_csv)
@@ -239,9 +259,25 @@ class Resumo:
                             minuto = m
                     S["n"] += 1
                     off += tam
+                    dlc = len(d)
+                    if len(idb) > 3:
+                        # quadro de 29 bits: não segue o checksum/contador da Honda; só interessa o OBD
+                        if idb == "18DB33F1" and dlc >= 3 and d[1] == 1:
+                            self.obd_pedidos[d[2]] = self.obd_pedidos.get(d[2], 0) + 1
+                        elif idb.startswith("18DAF1") and dlc >= 3 and d[1] == 0x41:
+                            pid = d[2]
+                            self.obd_resp[pid] = self.obd_resp.get(pid, 0) + 1
+                            ecu = idb[-2:]
+                            self.obd_ecu[ecu] = self.obd_ecu.get(ecu, 0) + 1
+                            fp = OBD_POR_PID.get(pid)
+                            if fp and dlc >= 4 and (pid not in OBD_COMBYTES2 or dlc >= 5):
+                                a_, b_ = d[3], (d[4] if dlc >= 5 else 0)
+                                seg = self.obd.setdefault(s, {})
+                                if pid not in seg or ecu == "11":
+                                    seg[pid] = (fp[1](a_, b_), ecu)
+                        continue
                     # buffers por minuto
                     b = bufs.get(idb)
-                    dlc = len(d)
                     if b is None:
                         bufs[idb] = [dlc, bytearray(d)]
                     elif b[0] == dlc:
@@ -599,6 +635,21 @@ def main():
         tot_bad += bad; tot_jump += jump; tot_late += late
         L.append("%-4s %9d %16d %16d %8d %17.1f" % (idb, n, bad, jump, late, dtm * 1000))
     L.append("Total: %d falhas de checksum, %d saltos de contador, %d atrasos" % (tot_bad, tot_jump, tot_late))
+    if R.obd_pedidos or R.obd_resp:
+        L.append("")
+        L.append("CONSULTAS OBD DO LOGGER (firmware 0.3)")
+        L.append("Pedidos: %d, respostas: %d (%s)" % (sum(R.obd_pedidos.values()), sum(R.obd_resp.values()),
+                 ", ".join("ECU %s: %d" % (e, n) for e, n in sorted(R.obd_ecu.items()))))
+        L.append("PID   nome              pedidos  respostas  mín      mediana  máx")
+        for pid, nome, _ in OBD_PIDS:
+            vals = sorted(v[0] for sg in R.obd.values() for p, v in sg.items() if p == pid)
+            if not R.obd_pedidos.get(pid) and not vals:
+                continue
+            if vals:
+                est = "%-8.2f %-8.2f %-8.2f" % (vals[0], vals[len(vals) // 2], vals[-1])
+            else:
+                est = "-"
+            L.append("%02X    %-16s %8d %10d  %s" % (pid, nome, R.obd_pedidos.get(pid, 0), R.obd_resp.get(pid, 0), est))
     L.append("")
     L.append("TRECHOS BRUTOS: %d arquivos, %.1f MB sem compactar" % (len(trechos), bruto / 1e6))
     texto = "\n".join(L) + "\n"
@@ -615,6 +666,14 @@ def main():
     w.writerow(cab)
     w.writerows(rows)
 
+    obd_csv = None
+    if R.obd:
+        obd_csv = io.StringIO()
+        w = csv.writer(obd_csv)
+        w.writerow(["t_utc", "hora_local"] + ["obd_" + nome for _, nome, _ in OBD_PIDS])
+        for sg in sorted(R.obd):
+            w.writerow([sg, hora_local(sg, a.fuso)] + [("%.3f" % R.obd[sg][pid][0]) if pid in R.obd[sg] else "" for pid, _, _ in OBD_PIDS])
+
     meta = {"script": VERSAO_SCRIPT, "arquivos": [os.path.basename(c) for c in arquivos], "quadros": R.total_quadros,
             "fuso_h": a.fuso, "numpy": np is not None, "gpx": bool(a.gpx), "trechos": len(trechos)}
 
@@ -625,6 +684,8 @@ def main():
         z.writestr("bytes_por_minuto.csv", R.stats_csv.getvalue())
         z.writestr("saude_por_minuto.csv", R.saude_csv.getvalue())
         z.writestr("eventos.csv", ev_csv.getvalue())
+        if obd_csv is not None:
+            z.writestr("obd_1hz.csv", obd_csv.getvalue())
         z.writestr("meta.json", json.dumps(meta, indent=1))
         if marcas_path:
             z.write(marcas_path, "MARCAS.TXT")
