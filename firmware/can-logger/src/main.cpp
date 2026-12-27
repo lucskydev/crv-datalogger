@@ -1,6 +1,8 @@
 // Logger CAN autônomo para o CR-V: ESP32 + SN65HVD230 + microSD + RTC DS3231 + OLED + botão.
-// SÓ ESCUTA o barramento (TWAI em modo listen-only): nunca transmite.
-// Grava em texto no formato do `candump -L`, uma linha por quadro, com hora UTC do RTC.
+// Escuta o barramento e grava em texto no formato do `candump -L`, uma linha por quadro, com hora UTC do RTC.
+// Desde a 0.3 também faz consultas OBD-II padrão (serviço 01, lista fixa de PIDs, 10 pedidos/s) enquanto o carro está
+// com o barramento ativo. Um jumper de GPIO27 para GND desliga a transmissão (volta a só escutar), e o firmware volta
+// sozinho a só escutar se os contadores de erro do CAN subirem. Os pedidos também ficam no .LOG (ID 18DB33F1).
 //
 // Fluxo: tarefa CAN (núcleo 1) -> buffer de mensagens de ~96 KB -> tarefa SD (núcleo 0) -> cartão.
 // O buffer absorve as pausas de 100-200 ms que cartões SD fazem de vez em quando.
@@ -21,15 +23,19 @@
 #include "freertos/message_buffer.h"
 #include "freertos/queue.h"
 #include "formato.h"
+#include "obd.h"
 
-#define VERSAO "0.2.1"
-#define VERSAO_TELA "v0.2.1"
+#define VERSAO "0.3.0"
+#define VERSAO_TELA "v0.3"
 
 #ifndef CAN_TX
 #define CAN_TX 25
 #endif
 #ifndef CAN_RX
 #define CAN_RX 26
+#endif
+#ifndef OBD_CONSULTAS
+#define OBD_CONSULTAS 1  // 0 = firmware que nunca transmite (só escuta)
 #endif
 #ifndef FUSO_SEG
 #define FUSO_SEG (-10800)
@@ -42,6 +48,7 @@ static const int PIN_SD_CS = 5;
 static const int PIN_SDA = 21;
 static const int PIN_SCL = 22;
 static const int PIN_BOTAO = 4;
+static const int PIN_SO_ESCUTA = 27;  // jumper para GND = não transmitir (INPUT_PULLUP; sem jumper = consultas ligadas)
 
 static const uint8_t ENDERECO_RTC = 0x68;
 static const size_t TAMANHO_ANEL = 96 * 1024;   // ~1,4 s de tráfego a 1500 quadros/s
@@ -79,6 +86,18 @@ static volatile uint32_t perdasAnel = 0;
 static volatile uint32_t perdasHw = 0;
 static volatile uint32_t ultimoQuadroMs = 0;
 static volatile bool canOk = false;
+
+// Consultas OBD
+enum ObdEstado : uint8_t { OBD_DESLIGADO = 0, OBD_ESPERA = 1, OBD_CONSULTANDO = 2, OBD_RECUOU = 3 };
+static volatile uint8_t obdEstado = OBD_DESLIGADO;
+static volatile bool obdDesligarPedido = false;  // comando serial O0
+static volatile uint32_t obdEnviados = 0, obdRespostas = 0, obdTimeouts = 0, obdFalhasTx = 0;
+static volatile uint32_t obdRespEcu11 = 0, obdRespEcu1D = 0;
+static volatile uint32_t perdasHwBase = 0;
+static char obdMotivo[32] = "";
+static float obdValor[256];
+static uint32_t obdMs[256];
+static uint16_t obdPedidos[256], obdRecebidos[256];
 
 // Últimos valores lidos dos quadros do carro (só leitura; atualizados na tarefa CAN)
 static volatile uint16_t sinalVel = 0;     // ID 158 bytes 0-1, em 0,01 km/h
@@ -183,51 +202,191 @@ static bool sincronizarComRtc() {
 
 static uint32_t epochLocal(uint64_t tUs) { return (uint32_t)(tUs / 1000000ULL) + (uint32_t)(int32_t)FUSO_SEG; }
 
+// ---------- CAN (controlador TWAI) ----------
+// transmitir = true: modo normal (confirma quadros e pode enviar pedidos). false: só escuta, nunca transmite.
+static bool iniciarCan(bool transmitir) {
+    twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT((gpio_num_t)CAN_TX, (gpio_num_t)CAN_RX,
+                                                          transmitir ? TWAI_MODE_NORMAL : TWAI_MODE_LISTEN_ONLY);
+    g.rx_queue_len = 256;
+    g.tx_queue_len = 4;
+    twai_timing_config_t t = TWAI_TIMING_CONFIG_500KBITS();
+    twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
+    if (twai_driver_install(&g, &t, &f) != ESP_OK) return false;
+    if (twai_start() != ESP_OK) {
+        twai_driver_uninstall();
+        return false;
+    }
+    return true;
+}
+
 // ---------- tarefa CAN ----------
+// Volta ao modo só escuta (reinstala o controlador sem transmissão). Só a tarefa CAN chama isto.
+static void obdRecuar(const char* motivo, ObdEstado novo) {
+    twai_status_info_t st;
+    if (twai_get_status_info(&st) == ESP_OK) perdasHwBase += st.rx_missed_count + st.rx_overrun_count;
+    twai_stop();
+    twai_driver_uninstall();
+    strncpy(obdMotivo, motivo, sizeof obdMotivo - 1);
+    obdMotivo[sizeof obdMotivo - 1] = 0;
+    obdEstado = novo;
+    if (!iniciarCan(false)) {
+        canOk = false;
+        Serial.println("ERRO: nao foi possivel reiniciar o CAN em modo so escuta");
+        return;
+    }
+    Serial.printf("OBD: consultas desligadas (%s); so escuta\n", motivo);
+}
+
+// Guarda uma linha candump -L no anel (usado para os pedidos que o próprio logger envia)
+static void registrarQuadro(uint64_t t, const twai_message_t& m) {
+    char buf[80];
+    const size_t n = formato::formatarQuadro(buf, t, m.identifier, m.extd, m.rtr, m.data_length_code, m.data);
+    if (xMessageBufferSend(anel, buf, n, 0) == n) quadrosTotal++;
+    else perdasAnel++;
+}
+
 static void tarefaCan(void*) {
     twai_message_t m;
     char buf[80];
+    obd::Agenda agenda;
+    // Barramento "acordado": pelo menos LIMIAR_JANELA quadros em JANELA_MS (a mesma regra que abre o arquivo)
+    uint32_t janelaIni = millis(), janelaN = 0, ultimaAtiva = 0, ativoDesde = 0;
+    bool ativo = false;
+    uint32_t proxTx = 0, ultimaSaude = millis(), janelaSaudeIni = millis(), falhasBase = 0, falhasFila = 0;
+    uint8_t pidPendente = 0;
+    bool pendenteRespondido = true;
     for (;;) {
-        if (twai_receive(&m, pdMS_TO_TICKS(100)) != ESP_OK) continue;
-        const uint64_t t = agoraUs();
-        if (!m.rtr && !m.extd) {
-            const uint32_t agora = millis();
-            switch (m.identifier) {
-                case 0x158:
-                    if (m.data_length_code >= 2) {
-                        sinalVel = (uint16_t)((m.data[0] << 8) | m.data[1]);
-                        msVel = agora;
+        const bool recebeu = twai_receive(&m, pdMS_TO_TICKS(5)) == ESP_OK;
+        const uint32_t agora = millis();
+        if (recebeu) {
+            const uint64_t t = agoraUs();
+            if (!m.rtr && !m.extd) {
+                switch (m.identifier) {
+                    case 0x158:
+                        if (m.data_length_code >= 2) {
+                            sinalVel = (uint16_t)((m.data[0] << 8) | m.data[1]);
+                            msVel = agora;
+                        }
+                        break;
+                    case 0x17C:
+                        if (m.data_length_code >= 4) {
+                            sinalRpm = (uint16_t)((m.data[2] << 8) | m.data[3]);
+                            msRpm = agora;
+                        }
+                        break;
+                    case 0x188:
+                        if (m.data_length_code >= 4) {
+                            sinalSeletor = m.data[3];
+                            msSeletor = agora;
+                        }
+                        break;
+                    case 0x324:
+                        if (m.data_length_code >= 1) {
+                            sinalAgua = m.data[0];
+                            msAgua = agora;
+                        }
+                        break;
+                    default:
+                        break;
+                }
+            }
+            obd::Resposta r;
+            if (obd::lerResposta(m.identifier, m.extd, m.rtr, m.data_length_code, m.data, r)) {
+                float v;
+                const char* u;
+                if (obd::decodificar(r, v, u)) {
+                    obdValor[r.pid] = v;
+                    obdMs[r.pid] = agora;
+                }
+                obdRespostas++;
+                if (obdRecebidos[r.pid] < 65535) obdRecebidos[r.pid]++;
+                if (r.ecu == 0x11) obdRespEcu11++;
+                else obdRespEcu1D++;
+                if (r.pid == pidPendente) pendenteRespondido = true;
+            }
+            const size_t n = formato::formatarQuadro(buf, t, m.identifier, m.extd, m.rtr, m.data_length_code, m.data);
+            if (xMessageBufferSend(anel, buf, n, 0) == n) {
+                quadrosTotal++;
+            } else {
+                perdasAnel++;
+            }
+            ultimoQuadroMs = agora;
+            janelaN++;
+        }
+
+        // atividade do barramento
+        if (agora - janelaIni >= JANELA_MS) {
+            if (janelaN >= LIMIAR_JANELA) {
+                if (!ativo) ativoDesde = agora;
+                ativo = true;
+                ultimaAtiva = agora;
+            }
+            janelaIni = agora;
+            janelaN = 0;
+        }
+        if (ativo && agora - ultimaAtiva >= 1000) ativo = false;
+
+#if OBD_CONSULTAS
+        if (obdEstado == OBD_ESPERA || obdEstado == OBD_CONSULTANDO) {
+            if (obdDesligarPedido) {
+                obdRecuar("comando serial", OBD_DESLIGADO);
+                continue;
+            }
+            if (digitalRead(PIN_SO_ESCUTA) == LOW) {
+                obdRecuar("jumper", OBD_DESLIGADO);
+                continue;
+            }
+            // Saúde do controlador, 1 vez por segundo; falhas contadas em janelas de 10 s
+            if (agora - ultimaSaude >= 1000) {
+                ultimaSaude = agora;
+                twai_status_info_t st;
+                if (twai_get_status_info(&st) == ESP_OK) {
+                    if (agora - janelaSaudeIni >= 10000) {
+                        janelaSaudeIni = agora;
+                        falhasBase = st.tx_failed_count;
+                        falhasFila = 0;
                     }
-                    break;
-                case 0x17C:
-                    if (m.data_length_code >= 4) {
-                        sinalRpm = (uint16_t)((m.data[2] << 8) | m.data[3]);
-                        msRpm = agora;
+                    const bool caido = st.state == TWAI_STATE_BUS_OFF || st.state == TWAI_STATE_RECOVERING;
+                    if (obd::devoRecuar(st.tx_error_counter, st.rx_error_counter, caido,
+                                        (st.tx_failed_count - falhasBase) + falhasFila)) {
+                        char mot[32];
+                        snprintf(mot, sizeof mot, "erros CAN tx%u rx%u", (unsigned)st.tx_error_counter,
+                                 (unsigned)st.rx_error_counter);
+                        obdRecuar(mot, OBD_RECUOU);
+                        continue;
                     }
-                    break;
-                case 0x188:
-                    if (m.data_length_code >= 4) {
-                        sinalSeletor = m.data[3];
-                        msSeletor = agora;
+                }
+            }
+            // Só consulta com o barramento ativo há 3 s e o motor desligado (rpm 0, só ignição) ou já ligado (>= 500 rpm);
+            // durante a partida (rpm entre 1 e 499) espera.
+            const bool rpmOk = msRpm != 0 && agora - msRpm < SINAL_VALIDO_MS && (sinalRpm == 0 || sinalRpm >= 500);
+            const bool pode = ativo && agora - ativoDesde >= 3000 && rpmOk;
+            obdEstado = pode ? OBD_CONSULTANDO : OBD_ESPERA;
+            if (pode && (int32_t)(agora - proxTx) >= 0) {
+                proxTx = agora + 100;  // 10 pedidos por segundo
+                if (!pendenteRespondido) obdTimeouts++;
+                const uint8_t pid = agenda.proximo();
+                twai_message_t q;
+                memset(&q, 0, sizeof q);
+                q.extd = 1;
+                q.ss = 1;  // sem retransmissão automática
+                q.identifier = obd::ID_PEDIDO;
+                q.data_length_code = 8;
+                if (obd::montarPedido(pid, q.data)) {
+                    if (twai_transmit(&q, 0) == ESP_OK) {
+                        obdEnviados++;
+                        if (obdPedidos[pid] < 65535) obdPedidos[pid]++;
+                        pidPendente = pid;
+                        pendenteRespondido = false;
+                        registrarQuadro(agoraUs(), q);
+                    } else {
+                        obdFalhasTx++;
+                        falhasFila++;
                     }
-                    break;
-                case 0x324:
-                    if (m.data_length_code >= 1) {
-                        sinalAgua = m.data[0];
-                        msAgua = agora;
-                    }
-                    break;
-                default:
-                    break;
+                }
             }
         }
-        const size_t n = formato::formatarQuadro(buf, t, m.identifier, m.extd, m.rtr, m.data_length_code, m.data);
-        if (xMessageBufferSend(anel, buf, n, 0) == n) {
-            quadrosTotal++;
-        } else {
-            perdasAnel++;
-        }
-        ultimoQuadroMs = millis();
+#endif
     }
 }
 
@@ -520,7 +679,8 @@ static void atualizarTela(uint32_t fps, char marcha) {
     else snprintf(e, sizeof e, "%u", (unsigned)erros);
     char esq[12];
     snprintf(esq, sizeof esq, "E:%s", e);
-    snprintf(b, sizeof b, "%-10s%6s", esq, VERSAO_TELA);
+    static const char ESTADO_OBD[4] = {'0', '-', '1', 'X'};  // desligado, em espera, consultando, recuou por erro
+    snprintf(b, sizeof b, "%-5s OBD:%c %s", esq, ESTADO_OBD[obdEstado & 3], VERSAO_TELA);
     linhaTela(7, b);
 }
 
@@ -537,6 +697,9 @@ static void tratarComando(const char* c) {
         } else {
             Serial.println("ERRO: use T<epoch UTC> (ex.: T1798015632) e confira o RTC");
         }
+    } else if (c[0] == 'O' && c[1] == '0') {
+        obdDesligarPedido = true;
+        Serial.println("OK: consultas OBD serao desligadas (so escuta ate reiniciar)");
     } else if (c[0] == '?') {
         formato::Data d;
         formato::dataDeEpoch((uint32_t)(agoraUs() / 1000000ULL), d);
@@ -546,28 +709,26 @@ static void tratarComando(const char* c) {
                       nomeArq[0] ? nomeArq : "-", (unsigned)tamanhoArq, (unsigned)quadrosTotal, (unsigned)perdasAnel,
                       (unsigned)perdasHw, (unsigned)sdErros, (unsigned)marcas, (int)sinalAgua - 40, (unsigned)sinalSeletor,
                       (unsigned)sinalRpm, sinalVel / 100.0f);
+        Serial.printf("OBD estado=%u env=%u resp=%u (motor %u, 1D %u) sem_resp=%u falhas_tx=%u%s%s\n", (unsigned)obdEstado,
+                      (unsigned)obdEnviados, (unsigned)obdRespostas, (unsigned)obdRespEcu11, (unsigned)obdRespEcu1D,
+                      (unsigned)obdTimeouts, (unsigned)obdFalhasTx, obdMotivo[0] ? " motivo=" : "", obdMotivo);
+        static const uint8_t PIDS[] = {0x05, 0x04, 0x11, 0x49, 0x4A, 0x0B, 0x10, 0x06, 0x34, 0x0E, 0x0F, 0x42, 0x33, 0x3C, 0x1F, 0x0C, 0x0D};
+        for (uint8_t pid : PIDS) {
+            if (!obdPedidos[pid]) continue;
+            Serial.printf("  PID %02X: pedidos=%u respostas=%u", pid, (unsigned)obdPedidos[pid], (unsigned)obdRecebidos[pid]);
+            if (obdMs[pid]) Serial.printf(" ultimo=%.2f (ha %u ms)", obdValor[pid], (unsigned)(millis() - obdMs[pid]));
+            Serial.println();
+        }
     }
 }
 
 // ---------- setup / loop ----------
-static bool iniciarCan() {
-    twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT((gpio_num_t)CAN_TX, (gpio_num_t)CAN_RX, TWAI_MODE_LISTEN_ONLY);
-    g.rx_queue_len = 256;
-    twai_timing_config_t t = TWAI_TIMING_CONFIG_500KBITS();
-    twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
-    if (twai_driver_install(&g, &t, &f) != ESP_OK) return false;
-    if (twai_start() != ESP_OK) {
-        twai_driver_uninstall();
-        return false;
-    }
-    return true;
-}
-
 void setup() {
     pinMode(PIN_BOTAO, INPUT_PULLUP);
+    pinMode(PIN_SO_ESCUTA, INPUT_PULLUP);
     Serial.begin(115200);
     delay(200);
-    Serial.println("\nCRV Logger v" VERSAO " (so escuta)");
+    Serial.println("\nCRV Logger v" VERSAO " (escuta + consultas OBD padrao)");
 
     Wire.begin(PIN_SDA, PIN_SCL);
     Wire.setClock(400000);
@@ -589,8 +750,12 @@ void setup() {
     sdOk = montarSd();
     Serial.printf("SD: %s %u MB\n", sdOk ? "ok" : "FALHOU", (unsigned)sdMB);
 
-    canOk = iniciarCan();
-    Serial.printf("CAN: %s\n", canOk ? "ok, 500 kbit/s, listen-only" : "FALHOU");
+    delay(5);  // deixa o nível do pino do jumper estabilizar
+    const bool transmitir = OBD_CONSULTAS && digitalRead(PIN_SO_ESCUTA) == HIGH;
+    canOk = iniciarCan(transmitir);
+    obdEstado = (transmitir && canOk) ? OBD_ESPERA : OBD_DESLIGADO;
+    if (!transmitir) strncpy(obdMotivo, OBD_CONSULTAS ? "jumper" : "compilado sem consultas", sizeof obdMotivo - 1);
+    Serial.printf("CAN: %s\n", !canOk ? "FALHOU" : transmitir ? "ok, 500 kbit/s, consultas OBD ligadas" : "ok, 500 kbit/s, so escuta");
 
     anel = xMessageBufferCreate(TAMANHO_ANEL);
     filaMarcas = xQueueCreate(8, sizeof(Marca));
@@ -611,7 +776,7 @@ void setup() {
     }
 
     xTaskCreatePinnedToCore(tarefaSd, "sd", 8192, nullptr, 3, nullptr, 0);
-    if (canOk) xTaskCreatePinnedToCore(tarefaCan, "can", 4096, nullptr, 5, nullptr, 1);
+    if (canOk) xTaskCreatePinnedToCore(tarefaCan, "can", 6144, nullptr, 5, nullptr, 1);
 }
 
 void loop() {
@@ -657,7 +822,7 @@ void loop() {
         quadrosAntes = quadrosTotal;
         if (canOk) {
             twai_status_info_t st;
-            if (twai_get_status_info(&st) == ESP_OK) perdasHw = st.rx_missed_count + st.rx_overrun_count;
+            if (twai_get_status_info(&st) == ESP_OK) perdasHw = perdasHwBase + st.rx_missed_count + st.rx_overrun_count;
         }
     }
     if (millis() - ultimoStatus >= 5000) {

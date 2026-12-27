@@ -31,16 +31,27 @@ O script envia `T<epoch>` (hora UTC do notebook). A tela mostra a hora local (fu
     CAN 1498 fps
     SD: Ok - 120 MB
     26154722.log
-    E:+99       v0.2.1
+    E:+99 OBD:1 v0.3
 
 - **Letras grandes:** marcha estimada, temperatura do líquido de arrefecimento (°C) e número da marca do botão (até 99). Em P, R e N mostra a letra; parado em D, `D`; sem dado confiável, `-`. Se o carro não estiver mandando a temperatura, ela aparece como `---`.
 - Data e hora locais **com segundos**. Sem hora válida mostra `SEM HORA`.
 - Estado do cartão e **tamanho do arquivo atual**, nome do arquivo (ou `aguardando CAN`).
-- Última linha: `E` soma os erros de gravação e os quadros perdidos (de `+99` em diante mostra `+99`) e a versão.
+- Última linha: `E` soma os erros de gravação e os quadros perdidos (de `+99` em diante mostra `+99`), estado das consultas OBD e a versão. `OBD:1` consultando, `OBD:-` ligado mas esperando (barramento parado, motor sendo ligado), `OBD:0` desligado (jumper, comando `O0` ou compilado sem consultas) e `OBD:X` desligado sozinho por erros do CAN.
 - O padrão é o driver SH1106 (`-DOLED_SH1106` em `platformio.ini`), que serviu na tela do Luc. Se a imagem sair deslocada ou com lixo na borda, tire essa linha para usar o driver SSD1306.
 
 ### Como a marcha é estimada
 Pela relação rpm por km/h (rpm do ID `17C`, velocidade do ID `158`, seletor do ID `188`). Pelas relações de fábrica (1ª 2,785; 2ª 1,684; 3ª 1,128; 4ª 0,772; 5ª 0,592; diferencial 4,5:1) e pneu 225/65 R17, o esperado é 92, 55, 37, 25,5 e 19,5 rpm por km/h. As fronteiras no código (86, 54, 35 e 22,5) ficam acima do ponto médio porque o conversor de torque escorrega e sobe a relação. A marcha só muda depois de 0,4 s estável. Abaixo de 950 rpm (marcha lenta, conversor desacoplado) e abaixo de 4 km/h não há estimativa. **É uma estimativa**: na viagem de 26/12 os agrupamentos das 5 marchas apareceram bem separados, e a fronteira entre 4ª e 5ª (22,5) é a que mais oscila. O log guarda tudo, então dá para refazer a conta depois.
+
+## Consultas OBD (a partir da 0.3)
+Além de gravar tudo o que passa, o logger pergunta ao carro, 10 vezes por segundo, os mesmos dados padrão que o ELM327 já lia (serviço 01, pedido funcional `18DB33F1`, resposta de 8 bytes em `18DAF111` do motor ou `18DAF11D`). Os pedidos e as respostas ficam no `.LOG` como quadros normais; os pedidos têm ID `18DB33F1`.
+
+- **PIDs (lista fixa, nada fora dela é enviado):** `04` carga, `05` temperatura do líquido, `06` correção de mistura curto prazo, `0B` pressão do coletor, `0C`/`0D` rpm e velocidade (para comparar com o CAN), `0E` avanço, `0F` ar de admissão, `10` MAF, `11` borboleta, `1F` tempo desde a partida, `33` pressão barométrica, `34` sensor A/F (lambda), `3C` catalisador, `42` tensão do módulo, `49`/`4A` pedal do acelerador D/E.
+- **Ritmo:** ciclo de 2 s com 20 pedidos: `04 11 49 4A 0B 10 06 34` duas vezes, `05` e `0E` uma vez e dois lugares que rodam pelos lentos (`0F 42 33 3C 1F 0C 0D`, cada um a cada ~14 s).
+- **Quando consulta:** só com o barramento ativo há pelo menos 3 s (a mesma regra que abre o arquivo) e com o motor desligado (rpm 0, só ignição) ou já ligado (500 rpm ou mais). Durante a partida e com a chave desligada não envia nada.
+- **Proteções:** (1) jumper de **GPIO27 para GND** desliga a transmissão (vale ao ligar e também com o aparelho funcionando); sem o jumper as consultas ficam ligadas. (2) Se os contadores de erro do CAN chegarem a 96, o barramento cair ou houver 10 falhas de transmissão em 10 s, ele volta sozinho a só escuta (`OBD:X`) até reiniciar. (3) Comando serial `O0` também desliga. (4) Pedidos sem retransmissão automática. (5) Compilar com `-DOBD_CONSULTAS=0` gera um firmware que nunca transmite.
+- **Serial (`?`, a cada 5 s):** mostra pedidos, respostas por ECU e, por PID, quantos pedidos/respostas e o último valor decodificado. A ECU do motor responde a cerca de 1/3 dos pedidos (visto no ELM327), então `sem_resp` alto é esperado para os PIDs só do motor (06, 10, 34, 0E…).
+- Testes no PC: `g++ -std=c++11 -Wall -Wextra -I src test/test_obd.cpp src/obd.cpp -o /tmp/test_obd && /tmp/test_obd`.
+- **Primeiro teste: carro parado**, chave em ON (e depois motor ligado), com o notebook no serial (115200). Confirme que aparecem respostas e que `OBD:X` não aparece.
 
 ## Arquivos no cartão
 - `DDHHMMSS.LOG`: um arquivo por "viagem", com o dia, hora, minuto e segundo (hora local) do primeiro quadro. Abre quando o barramento acorda (mais de 300 quadros/s) e fecha depois de 10 s abaixo disso. Com a chave desligada o CR-V continua mandando só o quadro `1DC` a 50/s por minutos; isso conta como ocioso. Se a hora estiver inválida, usa `S0000001.LOG`, `S0000002.LOG`...
