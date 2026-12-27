@@ -25,7 +25,7 @@
 #include "formato.h"
 #include "obd.h"
 
-#define VERSAO "0.3.0"
+#define VERSAO "0.3.1"
 #define VERSAO_TELA "v0.3"
 
 #ifndef CAN_TX
@@ -94,7 +94,7 @@ static volatile bool obdDesligarPedido = false;  // comando serial O0
 static volatile uint32_t obdEnviados = 0, obdRespostas = 0, obdTimeouts = 0, obdFalhasTx = 0;
 static volatile uint32_t obdRespEcu11 = 0, obdRespEcu1D = 0;
 static volatile uint32_t perdasHwBase = 0;
-static char obdMotivo[32] = "";
+static char obdMotivo[48] = "";
 static float obdValor[256];
 static uint32_t obdMs[256];
 static uint16_t obdPedidos[256], obdRecebidos[256];
@@ -337,7 +337,7 @@ static void tarefaCan(void*) {
                 continue;
             }
             // Saúde do controlador, 1 vez por segundo; falhas contadas em janelas de 10 s
-            if (agora - ultimaSaude >= 1000) {
+            if (agora - ultimaSaude >= 100) {
                 ultimaSaude = agora;
                 twai_status_info_t st;
                 if (twai_get_status_info(&st) == ESP_OK) {
@@ -349,9 +349,10 @@ static void tarefaCan(void*) {
                     const bool caido = st.state == TWAI_STATE_BUS_OFF || st.state == TWAI_STATE_RECOVERING;
                     if (obd::devoRecuar(st.tx_error_counter, st.rx_error_counter, caido,
                                         (st.tx_failed_count - falhasBase) + falhasFila)) {
-                        char mot[32];
-                        snprintf(mot, sizeof mot, "erros CAN tx%u rx%u", (unsigned)st.tx_error_counter,
-                                 (unsigned)st.rx_error_counter);
+                        char mot[48];
+                        snprintf(mot, sizeof mot, "tx%u rx%u fal%u arb%u bus%u est%d", (unsigned)st.tx_error_counter,
+                                 (unsigned)st.rx_error_counter, (unsigned)(st.tx_failed_count - falhasBase) + (unsigned)falhasFila,
+                                 (unsigned)st.arb_lost_count, (unsigned)st.bus_error_count, (int)st.state);
                         obdRecuar(mot, OBD_RECUOU);
                         continue;
                     }
@@ -369,7 +370,8 @@ static void tarefaCan(void*) {
                 twai_message_t q;
                 memset(&q, 0, sizeof q);
                 q.extd = 1;
-                q.ss = 1;  // sem retransmissão automática
+                // Retransmissão automática ligada: perder a arbitragem (o 18DB33F1 é o ID de menor prioridade do barramento)
+                // é normal e o controlador repete sozinho. Erros de verdade sobem o contador TEC e o recuo desliga tudo.
                 q.identifier = obd::ID_PEDIDO;
                 q.data_length_code = 8;
                 if (obd::montarPedido(pid, q.data)) {
@@ -709,6 +711,11 @@ static void tratarComando(const char* c) {
                       nomeArq[0] ? nomeArq : "-", (unsigned)tamanhoArq, (unsigned)quadrosTotal, (unsigned)perdasAnel,
                       (unsigned)perdasHw, (unsigned)sdErros, (unsigned)marcas, (int)sinalAgua - 40, (unsigned)sinalSeletor,
                       (unsigned)sinalRpm, sinalVel / 100.0f);
+        twai_status_info_t cst;
+        if (twai_get_status_info(&cst) == ESP_OK)
+            Serial.printf("CAN estado=%d tx_err=%u rx_err=%u falhas_tx=%u arb_perdidas=%u erros_bus=%u fila_tx=%u\n", (int)cst.state,
+                          (unsigned)cst.tx_error_counter, (unsigned)cst.rx_error_counter, (unsigned)cst.tx_failed_count,
+                          (unsigned)cst.arb_lost_count, (unsigned)cst.bus_error_count, (unsigned)cst.msgs_to_tx);
         Serial.printf("OBD estado=%u env=%u resp=%u (motor %u, 1D %u) sem_resp=%u falhas_tx=%u%s%s\n", (unsigned)obdEstado,
                       (unsigned)obdEnviados, (unsigned)obdRespostas, (unsigned)obdRespEcu11, (unsigned)obdRespEcu1D,
                       (unsigned)obdTimeouts, (unsigned)obdFalhasTx, obdMotivo[0] ? " motivo=" : "", obdMotivo);
