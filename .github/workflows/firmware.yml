@@ -85,6 +85,8 @@ jobs:
           /tmp/test_formato
           g++ -std=c++11 -Wall -Wextra -I src test/test_obd.cpp src/obd.cpp -o /tmp/test_obd
           /tmp/test_obd
+          g++ -std=c++11 -Wall -Wextra -I src test/test_explorar.cpp src/explorar.cpp -o /tmp/test_explorar
+          /tmp/test_explorar
 
       - name: Python
         uses: actions/setup-python@v5

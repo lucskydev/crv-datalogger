@@ -28,13 +28,14 @@ O script envia `T<epoch>` (hora UTC do notebook). A tela mostra a hora local (fu
 ## Tela (OLED 128x64)
     4 101° 35            (letras grandes, 16x24 px, linhas 1 a 3)
     26/12 15:50:41
-    CAN 1498 fps
+    CAN 1498 fps H73
     SD: Ok - 120 MB
     26154722.log
-    E:+99 OBD:1 v0.3
+    E:+99 OBD:1 v0.4
 
 - **Letras grandes:** marcha estimada, temperatura do líquido de arrefecimento (°C) e número da marca do botão (até 99). Em P, R e N mostra a letra; parado em D, `D`; sem dado confiável, `-`. Se o carro não estiver mandando a temperatura, ela aparece como `---`.
 - Data e hora locais **com segundos**. Sem hora válida mostra `SEM HORA`.
+- Na linha do CAN, `H73` é o andamento (em %) da varredura Honda; `H**` quando terminou. Não aparece se a exploração está desligada.
 - Estado do cartão e **tamanho do arquivo atual**, nome do arquivo (ou `aguardando CAN`).
 - Última linha: `E` soma os erros de gravação e os quadros perdidos (de `+99` em diante mostra `+99`), estado das consultas OBD e a versão. `OBD:1` consultando, `OBD:-` ligado mas esperando (barramento parado, motor sendo ligado), `OBD:0` desligado (jumper, comando `O0` ou compilado sem consultas) e `OBD:X` desligado sozinho por erros do CAN.
 - O padrão é o driver SH1106 (`-DOLED_SH1106` em `platformio.ini`), que serviu na tela do Luc. Se a imagem sair deslocada ou com lixo na borda, tire essa linha para usar o driver SSD1306.
@@ -53,6 +54,19 @@ Além de gravar tudo o que passa, o logger pergunta ao carro, 10 vezes por segun
 - Testes no PC: `g++ -std=c++11 -Wall -Wextra -I src test/test_obd.cpp src/obd.cpp -o /tmp/test_obd && /tmp/test_obd`.
 - **Primeiro teste: carro parado**, chave em ON (e depois motor ligado), com o notebook no serial (115200). Confirme que aparecem respostas e que `OBD:X` não aparece.
 
+## Exploração Honda (a partir da 0.4)
+Para descobrir dados que o ELM327 comum não mostra (rotação de entrada e saída do câmbio, embreagem do AWD, rodas, temperaturas), o logger faz **leituras do serviço 22** (`03 22 <DID hi> <DID lo>`, só leitura) às ECUs, em endereçamento físico (`18DA<ecu>F1`, resposta `18DAF1<ecu>`), e grava todos os pedidos e respostas no `.LOG`.
+
+1. **Varredura:** DIDs `2000` a `27FF` de cada ECU que responde (começa com `11` motor e `1D` câmbio). Respostas negativas (`7F 22 31`) são normais e curtas; cada resposta positiva coloca o DID na lista do monitor.
+2. **Monitor:** repete os DIDs que responderam (sementes: `2610 2612 2660` no motor e `2201 2221` no câmbio, até 48 no total). Durante a varredura 1 pedido em 3 é do monitor; depois só monitor.
+3. **Sondagem de presença:** pede `F181` (identificação de software) a outros endereços (`10 13 15 18 1A 28 29 2B 40 58 5A 60 72`) no início e a cada 3 min. Quem responder (mesmo com negativa) entra na varredura.
+4. **Respostas longas:** ao receber o primeiro quadro (`10 LL ...`) o logger manda o controle de fluxo `30 00 00` e espera 30 ms antes do próximo pedido.
+- **Ritmo:** cerca de 12 pedidos por segundo (um por vez, timeout de 150 ms), além dos 10/s do serviço 01. A varredura completa leva uns 7 minutos por 2 ECUs.
+- **Só leitura, lista fechada:** serviço 22 com DID `2000-27FF`, `F181` e `F112`. O `F190` (VIN) é proibido no código. Nunca envia `10`, `14`, `19`, `27`, `2E`, `31`, `3E`.
+- **Mesmas proteções das consultas OBD:** jumper GPIO27, recuo automático por erros do CAN, `O0` desliga tudo. `H0` desliga só a exploração Honda. `-DHONDA_EXPLORAR=0` compila sem ela.
+- **Serial (`?`):** linha `HONDA` (andamento, pedidos, positivas, negativas, sem resposta) e a lista de ECUs e DIDs encontrados, com tamanho e contagem. Para analisar, use `resumo-viagem.py` e `extrair-trecho.py`; os bytes brutos estão no `.LOG`.
+- Testes no PC: `g++ -std=c++11 -Wall -Wextra -I src test/test_explorar.cpp src/explorar.cpp -o /tmp/test_explorar && /tmp/test_explorar`.
+
 ## Arquivos no cartão
 - `DDHHMMSS.LOG`: um arquivo por "viagem", com o dia, hora, minuto e segundo (hora local) do primeiro quadro. Abre quando o barramento acorda (mais de 300 quadros/s) e fecha depois de 10 s abaixo disso. Com a chave desligada o CR-V continua mandando só o quadro `1DC` a 50/s por minutos; isso conta como ocioso. Se a hora estiver inválida, usa `S0000001.LOG`, `S0000002.LOG`...
 - `MARCAS.TXT`: cada aperto no botão vira uma linha `numero;hora_local;epoch_utc;arquivo_log`. O `epoch_utc` é do mesmo relógio dos quadros, então dá para achar o instante exato no `.LOG`. Ao fechar cada log, uma linha `# fechado ...` registra quadros, bytes e perdas.
@@ -66,7 +80,7 @@ Formato do `.LOG` (igual ao `candump -L`, tempo em UTC): `(1798015632.123456) ca
 - O carimbo de tempo é do instante em que a tarefa lê o quadro (erro de alguns décimos de ms). O relógio interno é alinhado ao RTC na partida; a deriva típica é menor que 0,1 s por hora.
 
 ## Serial (115200 baud)
-`T<epoch>` acerta o RTC, `?` mostra o estado. A cada 5 s o firmware imprime uma linha de estado.
+`T<epoch>` acerta o RTC, `?` mostra o estado, `O0` desliga todas as consultas, `H0` só a exploração Honda. A cada 5 s o firmware imprime uma linha de estado.
 
 ## Teste no PC
     g++ -std=c++11 -I src test/test_formato.cpp src/formato.cpp -o /tmp/test_formato && /tmp/test_formato

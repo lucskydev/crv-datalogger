@@ -23,16 +23,20 @@
 #include "freertos/message_buffer.h"
 #include "freertos/queue.h"
 #include "formato.h"
+#include "explorar.h"
 #include "obd.h"
 
-#define VERSAO "0.3.1"
-#define VERSAO_TELA "v0.3"
+#define VERSAO "0.4.0"
+#define VERSAO_TELA "v0.4"
 
 #ifndef CAN_TX
 #define CAN_TX 25
 #endif
 #ifndef CAN_RX
 #define CAN_RX 26
+#endif
+#ifndef HONDA_EXPLORAR
+#define HONDA_EXPLORAR 1  // 0 = sem a exploração Honda (serviço 22); as consultas OBD padrão continuam
 #endif
 #ifndef OBD_CONSULTAS
 #define OBD_CONSULTAS 1  // 0 = firmware que nunca transmite (só escuta)
@@ -94,6 +98,11 @@ static volatile bool obdDesligarPedido = false;  // comando serial O0
 static volatile uint32_t obdEnviados = 0, obdRespostas = 0, obdTimeouts = 0, obdFalhasTx = 0;
 static volatile uint32_t obdRespEcu11 = 0, obdRespEcu1D = 0;
 static volatile uint32_t perdasHwBase = 0;
+
+// Exploração Honda (serviço 22, só leitura): varredura de DIDs + repetição dos que respondem
+static explorar::Exploracao explor;
+static volatile bool hdDesligarPedido = false;  // comando serial H0
+static volatile uint32_t hdEnviados = 0, hdPositivas = 0, hdNegativas = 0, hdSemResp = 0, hdFalhasTx = 0;
 static char obdMotivo[48] = "";
 static float obdValor[256];
 static uint32_t obdMs[256];
@@ -255,6 +264,9 @@ static void tarefaCan(void*) {
     uint32_t proxTx = 0, ultimaSaude = millis(), janelaSaudeIni = millis(), falhasBase = 0, falhasFila = 0;
     uint8_t pidPendente = 0;
     bool pendenteRespondido = true;
+    explorar::Pedido hdPend = {0, 0, explorar::VARREDURA};
+    bool hdPendAtivo = false;
+    uint32_t hdPendMs = 0, hdProx = 0, hdSegura = 0;
     for (;;) {
         const bool recebeu = twai_receive(&m, pdMS_TO_TICKS(5)) == ESP_OK;
         const uint32_t agora = millis();
@@ -304,6 +316,36 @@ static void tarefaCan(void*) {
                 else obdRespEcu1D++;
                 if (r.pid == pidPendente) pendenteRespondido = true;
             }
+#if HONDA_EXPLORAR
+            explorar::Resp hr;
+            if (hdPendAtivo && explorar::lerResposta(m.identifier, m.extd, m.rtr, m.data_length_code, m.data, hr) &&
+                hr.ecu == hdPend.ecu) {
+                if ((hr.tipo == explorar::POSITIVA_UNICA || hr.tipo == explorar::POSITIVA_PRIMEIRO) && hr.did == hdPend.did) {
+                    hdPositivas++;
+                    explor.adicionarEcu(hr.ecu);
+                    explor.adicionarMonitor(hr.ecu, hr.did, hr.tam);
+                    for (int i = 0; i < explor.numMonitor(); i++)
+                        if (explor.monEcu(i) == hr.ecu && explor.monDid(i) == hr.did) explor.monRespostas(i)++;
+                    if (hr.tipo == explorar::POSITIVA_PRIMEIRO) {
+                        // resposta em vários quadros: manda o controle de fluxo (continue, sem limite, sem pausa)
+                        twai_message_t fc;
+                        memset(&fc, 0, sizeof fc);
+                        fc.extd = 1;
+                        fc.identifier = explorar::idPedido(hr.ecu);
+                        fc.data_length_code = 8;
+                        explorar::montarFluxo(fc.data);
+                        if (twai_transmit(&fc, 0) == ESP_OK) registrarQuadro(agoraUs(), fc);
+                        else hdFalhasTx++;
+                        hdSegura = agora + 30;  // deixa os quadros seguintes chegarem antes do próximo pedido
+                    }
+                    hdPendAtivo = false;
+                } else if (hr.tipo == explorar::NEGATIVA) {
+                    hdNegativas++;
+                    explor.adicionarEcu(hr.ecu);  // quem responde (mesmo negando) existe
+                    hdPendAtivo = false;
+                }
+            }
+#endif
             const size_t n = formato::formatarQuadro(buf, t, m.identifier, m.extd, m.rtr, m.data_length_code, m.data);
             if (xMessageBufferSend(anel, buf, n, 0) == n) {
                 quadrosTotal++;
@@ -387,6 +429,33 @@ static void tarefaCan(void*) {
                     }
                 }
             }
+#if HONDA_EXPLORAR
+            if (hdPendAtivo && agora - hdPendMs >= 150) {
+                if (hdPend.origem != explorar::SONDA) hdSemResp++;
+                hdPendAtivo = false;
+            }
+            if (pode && !hdDesligarPedido && !hdPendAtivo && (int32_t)(agora - hdProx) >= 0 && (int32_t)(agora - hdSegura) >= 0) {
+                hdProx = agora + 80;  // ~12 pedidos Honda por segundo
+                explorar::Pedido pd;
+                twai_message_t q;
+                memset(&q, 0, sizeof q);
+                q.extd = 1;
+                q.data_length_code = 8;
+                if (explor.proximo(agora, pd) && explorar::montarPedido(pd.ecu, pd.did, q.data)) {
+                    q.identifier = explorar::idPedido(pd.ecu);
+                    if (twai_transmit(&q, 0) == ESP_OK) {
+                        hdEnviados++;
+                        hdPend = pd;
+                        hdPendAtivo = true;
+                        hdPendMs = agora;
+                        registrarQuadro(agoraUs(), q);
+                    } else {
+                        hdFalhasTx++;
+                        falhasFila++;
+                    }
+                }
+            }
+#endif
         }
 #endif
     }
@@ -657,7 +726,16 @@ static void atualizarTela(uint32_t fps, char marcha) {
     linhaTela(3, b);
     // 4: CAN
     if (!canOk) snprintf(b, sizeof b, "CAN FALHOU");
-    else if (fps > 0) snprintf(b, sizeof b, "CAN %u fps", (unsigned)fps);
+    else if (fps > 0) {
+#if HONDA_EXPLORAR
+        const bool hdAtivo = obdEstado == OBD_CONSULTANDO && !hdDesligarPedido;
+        const int pct = explor.percentual();
+        if (hdAtivo && pct >= 100) snprintf(b, sizeof b, "CAN %u fps H**", (unsigned)fps);
+        else if (hdAtivo) snprintf(b, sizeof b, "CAN %u fps H%02d", (unsigned)fps, pct);
+        else
+#endif
+            snprintf(b, sizeof b, "CAN %u fps", (unsigned)fps);
+    }
     else snprintf(b, sizeof b, "CAN sem sinal");
     linhaTela(4, b);
     // 5: cartão e tamanho do arquivo atual
@@ -702,6 +780,9 @@ static void tratarComando(const char* c) {
     } else if (c[0] == 'O' && c[1] == '0') {
         obdDesligarPedido = true;
         Serial.println("OK: consultas OBD serao desligadas (so escuta ate reiniciar)");
+    } else if (c[0] == 'H' && c[1] == '0') {
+        hdDesligarPedido = true;
+        Serial.println("OK: exploracao Honda (servico 22) desligada; consultas OBD padrao continuam");
     } else if (c[0] == '?') {
         formato::Data d;
         formato::dataDeEpoch((uint32_t)(agoraUs() / 1000000ULL), d);
@@ -719,6 +800,15 @@ static void tratarComando(const char* c) {
         Serial.printf("OBD estado=%u env=%u resp=%u (motor %u, 1D %u) sem_resp=%u falhas_tx=%u%s%s\n", (unsigned)obdEstado,
                       (unsigned)obdEnviados, (unsigned)obdRespostas, (unsigned)obdRespEcu11, (unsigned)obdRespEcu1D,
                       (unsigned)obdTimeouts, (unsigned)obdFalhasTx, obdMotivo[0] ? " motivo=" : "", obdMotivo);
+#if HONDA_EXPLORAR
+        Serial.printf("HONDA %s varredura=%d%% ecus=%d env=%u positivas=%u negativas=%u sem_resp=%u falhas_tx=%u monitor=%d\n",
+                      hdDesligarPedido ? "desligada" : "ligada", explor.percentual(), explor.numEcus(), (unsigned)hdEnviados,
+                      (unsigned)hdPositivas, (unsigned)hdNegativas, (unsigned)hdSemResp, (unsigned)hdFalhasTx, explor.numMonitor());
+        for (int i = 0; i < explor.numEcus(); i++) Serial.printf("  ECU %02X responde\n", explor.ecu(i));
+        for (int i = 0; i < explor.numMonitor(); i++)
+            Serial.printf("  DID %02X:%04X tam=%u pedidos=%u respostas=%u\n", explor.monEcu(i), explor.monDid(i),
+                          (unsigned)explor.monTam(i), (unsigned)explor.monPedidos(i), (unsigned)explor.monRespostas(i));
+#endif
         static const uint8_t PIDS[] = {0x05, 0x04, 0x11, 0x49, 0x4A, 0x0B, 0x10, 0x06, 0x34, 0x0E, 0x0F, 0x42, 0x33, 0x3C, 0x1F, 0x0C, 0x0D};
         for (uint8_t pid : PIDS) {
             if (!obdPedidos[pid]) continue;
@@ -735,7 +825,7 @@ void setup() {
     pinMode(PIN_SO_ESCUTA, INPUT_PULLUP);
     Serial.begin(115200);
     delay(200);
-    Serial.println("\nCRV Logger v" VERSAO " (escuta + consultas OBD padrao)");
+    Serial.println("\nCRV Logger v" VERSAO " (escuta + consultas OBD padrao + exploracao Honda)");
 
     Wire.begin(PIN_SDA, PIN_SCL);
     Wire.setClock(400000);
