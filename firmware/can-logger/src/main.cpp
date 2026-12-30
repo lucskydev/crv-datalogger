@@ -26,7 +26,7 @@
 #include "explorar.h"
 #include "obd.h"
 
-#define VERSAO "0.5.0"
+#define VERSAO "0.5.1"
 #define VERSAO_TELA "v0.5"
 
 #ifndef CAN_TX
@@ -279,6 +279,7 @@ static void tarefaCan(void*) {
     uint32_t proxTx = 0, ultimaSaude = millis(), janelaSaudeIni = millis(), falhasBase = 0, falhasFila = 0;
     uint8_t pidPendente = 0;
     bool pendenteRespondido = true;
+    uint32_t ultObdMs = 0, ultHdMs = 0;  // evita pedidos OBD e Honda quase ao mesmo tempo (a ECU ignora o segundo)
     explorar::Pedido hdPend = {0, 0, explorar::VARREDURA};
     bool hdPendAtivo = false;
     uint32_t hdPendMs = 0, hdProx = 0, hdSegura = 0;
@@ -463,8 +464,13 @@ static void tarefaCan(void*) {
             const bool rpmOk = msRpm != 0 && agora - msRpm < SINAL_VALIDO_MS && (sinalRpm == 0 || sinalRpm >= 500);
             const bool pode = ativo && agora - ativoDesde >= 3000 && rpmOk;
             obdEstado = pode ? OBD_CONSULTANDO : OBD_ESPERA;
-            if (pode && (int32_t)(agora - proxTx) >= 0) {
+            if (pode && (int32_t)(agora - proxTx) >= 0
+#if HONDA_EXPLORAR
+                && !hdPendAtivo && (int32_t)(agora - hdSegura) >= 0 && agora - ultHdMs >= 20
+#endif
+            ) {
                 proxTx = agora + 100;  // 10 pedidos por segundo
+                ultObdMs = agora;
                 if (!pendenteRespondido) obdTimeouts++;
                 const uint8_t pid = agenda.proximo();
                 twai_message_t q;
@@ -492,8 +498,10 @@ static void tarefaCan(void*) {
                 if (hdPend.origem != explorar::SONDA) hdSemResp++;
                 hdPendAtivo = false;
             }
-            if (pode && !hdDesligarPedido && !hdPendAtivo && (int32_t)(agora - hdProx) >= 0 && (int32_t)(agora - hdSegura) >= 0) {
+            if (pode && !hdDesligarPedido && !hdPendAtivo && (int32_t)(agora - hdProx) >= 0 && (int32_t)(agora - hdSegura) >= 0 &&
+                agora - ultObdMs >= 20) {
                 hdProx = agora + hdIntervaloMs;  // intervalo configurável (padrão 50 ms)
+                ultHdMs = agora;
                 explorar::Pedido pd;
                 twai_message_t q;
                 memset(&q, 0, sizeof q);
