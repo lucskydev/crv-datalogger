@@ -92,6 +92,82 @@ int main() {
     for (int i = 0; i < 100; i++) e.adicionarMonitor(0x11, (uint16_t)(0x2100 + i), 0);
     CHECA(e.numMonitor() == MAX_MONITOR);
 
+    // ---- Modo monitor (0.5)
+    {
+        Exploracao m;
+        m.modoMonitor();
+        CHECA(!m.emVarredura() && m.varreduraCompleta() && m.percentual() == 100);
+        CHECA(m.numMonitor() == 49);
+        int rap = 0, len = 0;
+        uint8_t cont[49] = {0};
+        for (int i = 0; i < 500; i++) {
+            Pedido q;
+            CHECA(m.proximo((uint32_t)i * 50, q));
+            CHECA(q.origem == MONITOR && didPermitido(q.did) && ecuPermitida(q.ecu));
+            const bool r = (q.ecu == 0x1D && (q.did == 0x2201 || q.did == 0x2221)) || (q.ecu == 0x11 && (q.did == 0x2610 || q.did == 0x2612));
+            if (r) rap++; else len++;
+            for (int k = 0; k < m.numMonitor(); k++)
+                if (m.monEcu(k) == q.ecu && m.monDid(k) == q.did) cont[k]++;
+        }
+        CHECA(rap == 400 && len == 100);
+        for (int k = 0; k < 49; k++) CHECA(cont[k] > 0);  // todos são lidos, os rápidos mais vezes
+    }
+
+    // ---- Remontagem do bloco 2201 do câmbio (39 bytes = 62 22 01 + 36)
+    {
+        uint8_t pl[36];
+        for (int i = 0; i < 36; i++) pl[i] = (uint8_t)(100 + i);
+        uint8_t f[8] = {0x10, 39, 0x62, 0x22, 0x01, pl[0], pl[1], pl[2]};
+        Remontagem rm;
+        rm.primeiro(f, 39);
+        CHECA(rm.ativa());
+        int idx = 3, seq = 1;
+        bool fim = false;
+        while (idx < 36) {
+            uint8_t c[8] = {(uint8_t)(0x20 | (seq & 15))};
+            for (int i = 1; i < 8; i++) c[i] = idx < 36 ? pl[idx++] : 0xFF;
+            seq++;
+            fim = rm.consecutivo(c);
+        }
+        CHECA(fim && rm.tamanho() == 36 && memcmp(rm.dados(), pl, 36) == 0);
+        // sequência errada cancela
+        rm.primeiro(f, 39);
+        uint8_t ruim[8] = {0x23, 1, 2, 3, 4, 5, 6, 7};
+        CHECA(!rm.consecutivo(ruim) && !rm.ativa());
+        // maior que o buffer
+        rm.primeiro(f, 200);
+        CHECA(!rm.ativa());
+    }
+
+    // ---- Patinação
+    {
+        Patinacao pt;
+        uint32_t t = 0;
+        // 3ª marcha normal: entrada = 1,128 x saída
+        for (int i = 0; i < 40; i++, t += 250) CHECA(pt.atualizar(t, 3, (uint16_t)(1128 * 2000 / 1000), 2000) == Patinacao::NENHUM);
+        CHECA(pt.valido() && pt.desvioDecimos() >= -2 && pt.desvioDecimos() <= 2 && !pt.emEvento());
+        // patinando 8% por 1 s
+        Patinacao::Evento ev = Patinacao::NENHUM;
+        int inicios = 0, fins = 0;
+        for (int i = 0; i < 4; i++, t += 250) { ev = pt.atualizar(t, 3, (uint16_t)(2256 * 1.08), 2000); if (ev == Patinacao::INICIO) inicios++; }
+        CHECA(inicios == 1 && pt.emEvento() && pt.picoDecimos() > 70 && pt.eventos() == 1);
+        for (int i = 0; i < 4; i++, t += 250) { ev = pt.atualizar(t, 3, 2256, 2000); if (ev == Patinacao::FIM) fins++; }
+        CHECA(fins == 1 && !pt.emEvento());
+        // troca de marcha: 1 s de carência, sem evento mesmo com razão errada
+        CHECA(pt.atualizar(t, 4, 4000, 2000) == Patinacao::NENHUM && !pt.valido());
+        t += 500;
+        CHECA(pt.atualizar(t, 4, 4000, 2000) == Patinacao::NENHUM && !pt.valido());
+        // pico curto (<500 ms) não gera evento
+        Patinacao pc;
+        t = 0;
+        for (int i = 0; i < 10; i++, t += 250) pc.atualizar(t, 2, 3368, 2000);
+        CHECA(pc.atualizar(t, 2, 3700, 2000) == Patinacao::NENHUM);
+        t += 250;
+        CHECA(pc.atualizar(t, 2, 3368, 2000) == Patinacao::NENHUM && pc.eventos() == 0);
+        // saída baixa ou marcha 0: inválido
+        CHECA(pc.atualizar(t + 5000, 0, 800, 100) == Patinacao::NENHUM && !pc.valido());
+    }
+
     if (falhas == 0) printf("Tudo certo.\n");
     return falhas ? 1 : 0;
 }

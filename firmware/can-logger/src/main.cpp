@@ -26,8 +26,8 @@
 #include "explorar.h"
 #include "obd.h"
 
-#define VERSAO "0.4.0"
-#define VERSAO_TELA "v0.4"
+#define VERSAO "0.5.0"
+#define VERSAO_TELA "v0.5"
 
 #ifndef CAN_TX
 #define CAN_TX 25
@@ -37,6 +37,12 @@
 #endif
 #ifndef HONDA_EXPLORAR
 #define HONDA_EXPLORAR 1  // 0 = sem a exploração Honda (serviço 22); as consultas OBD padrão continuam
+#endif
+#ifndef HONDA_VARREDURA
+#define HONDA_VARREDURA 0  // 1 = refaz a varredura de DIDs (0.4); 0 = só lê os 49 DIDs já conhecidos (0.5)
+#endif
+#ifndef HONDA_INTERVALO_MS
+#define HONDA_INTERVALO_MS 50  // intervalo entre pedidos Honda (20/s). Serial: R<ms> muda entre 30 e 300
 #endif
 #ifndef OBD_CONSULTAS
 #define OBD_CONSULTAS 1  // 0 = firmware que nunca transmite (só escuta)
@@ -102,6 +108,15 @@ static volatile uint32_t perdasHwBase = 0;
 // Exploração Honda (serviço 22, só leitura): varredura de DIDs + repetição dos que respondem
 static explorar::Exploracao explor;
 static volatile bool hdDesligarPedido = false;  // comando serial H0
+static volatile uint32_t hdIntervaloMs = HONDA_INTERVALO_MS;
+// Câmbio (bloco 1D:2201): marcha real, rotações de entrada e saída, ATF
+static volatile uint8_t cbMarcha = 0;
+static volatile uint16_t cbEntrada = 0, cbSaida = 0, cbMotor = 0;
+static volatile int cbAtf = 0;
+static volatile uint32_t msCambio = 0, cbBlocos = 0;
+static volatile int cbDesvio = 0, cbPico = 0;
+static volatile bool cbDesvioOk = false;
+static volatile uint32_t cbEventos = 0;
 static volatile uint32_t hdEnviados = 0, hdPositivas = 0, hdNegativas = 0, hdSemResp = 0, hdFalhasTx = 0;
 static char obdMotivo[48] = "";
 static float obdValor[256];
@@ -267,6 +282,42 @@ static void tarefaCan(void*) {
     explorar::Pedido hdPend = {0, 0, explorar::VARREDURA};
     bool hdPendAtivo = false;
     uint32_t hdPendMs = 0, hdProx = 0, hdSegura = 0;
+    explorar::Remontagem rem;
+    uint8_t remEcu = 0;
+    explorar::Patinacao patina;
+    // Decodifica o bloco 1D:2201 (índices a partir do 1º byte depois do DID; ver doc crv-blocos-honda-decodificados)
+    auto processarCambio = [&](const uint8_t* p, int len, uint32_t agoraMs) {
+        if (len < 29) return;
+        cbMotor = (uint16_t)((p[7] << 8) | p[8]);
+        cbSaida = (uint16_t)((p[9] << 8) | p[10]);
+        cbEntrada = (uint16_t)((p[11] << 8) | p[12]);
+        cbAtf = (int)p[26] - 40;
+        cbMarcha = p[28];
+        msCambio = agoraMs;
+        cbBlocos++;
+        const uint8_t g = (cbMarcha >= 1 && cbMarcha <= 5) ? cbMarcha : 0;
+        const explorar::Patinacao::Evento ev = patina.atualizar(agoraMs, g, cbEntrada, cbSaida);
+        cbDesvioOk = patina.valido();
+        cbDesvio = patina.desvioDecimos();
+        cbPico = patina.picoDecimos();
+        cbEventos = patina.eventos();
+        if (ev != explorar::Patinacao::NENHUM) {
+            // quadro sintético no .LOG (ID 7F0): tipo 1 início / 2 fim, marcha, desvio e pico (0,1%, int16), entrada rpm
+            twai_message_t e;
+            memset(&e, 0, sizeof e);
+            e.identifier = 0x7F0;
+            e.data_length_code = 8;
+            e.data[0] = (uint8_t)ev;
+            e.data[1] = g;
+            e.data[2] = (uint8_t)((cbDesvio >> 8) & 0xFF);
+            e.data[3] = (uint8_t)(cbDesvio & 0xFF);
+            e.data[4] = (uint8_t)((cbPico >> 8) & 0xFF);
+            e.data[5] = (uint8_t)(cbPico & 0xFF);
+            e.data[6] = (uint8_t)(cbEntrada >> 8);
+            e.data[7] = (uint8_t)(cbEntrada & 0xFF);
+            registrarQuadro(agoraUs(), e);
+        }
+    };
     for (;;) {
         const bool recebeu = twai_receive(&m, pdMS_TO_TICKS(5)) == ESP_OK;
         const uint32_t agora = millis();
@@ -318,34 +369,40 @@ static void tarefaCan(void*) {
             }
 #if HONDA_EXPLORAR
             explorar::Resp hr;
-            if (hdPendAtivo && explorar::lerResposta(m.identifier, m.extd, m.rtr, m.data_length_code, m.data, hr) &&
-                hr.ecu == hdPend.ecu) {
-                if ((hr.tipo == explorar::POSITIVA_UNICA || hr.tipo == explorar::POSITIVA_PRIMEIRO) && hr.did == hdPend.did) {
-                    hdPositivas++;
-                    explor.adicionarEcu(hr.ecu);
-                    explor.adicionarMonitor(hr.ecu, hr.did, hr.tam);
-                    for (int i = 0; i < explor.numMonitor(); i++)
-                        if (explor.monEcu(i) == hr.ecu && explor.monDid(i) == hr.did) explor.monRespostas(i)++;
-                    if (hr.tipo == explorar::POSITIVA_PRIMEIRO) {
-                        // resposta em vários quadros: manda o controle de fluxo (continue, sem limite, sem pausa)
-                        twai_message_t fc;
-                        memset(&fc, 0, sizeof fc);
-                        fc.extd = 1;
-                        fc.identifier = explorar::idPedido(hr.ecu);
-                        fc.data_length_code = 8;
-                        explorar::montarFluxo(fc.data);
-                        if (twai_transmit(&fc, 0) == ESP_OK) registrarQuadro(agoraUs(), fc);
-                        else hdFalhasTx++;
-                        hdSegura = agora + 30;  // deixa os quadros seguintes chegarem antes do próximo pedido
+            if (explorar::lerResposta(m.identifier, m.extd, m.rtr, m.data_length_code, m.data, hr)) {
+                if (hr.tipo == explorar::CONSECUTIVO) {
+                    if (rem.ativa() && hr.ecu == remEcu && rem.consecutivo(m.data)) processarCambio(rem.dados(), rem.tamanho(), agora);
+                } else if (hdPendAtivo && hr.ecu == hdPend.ecu) {
+                    if ((hr.tipo == explorar::POSITIVA_UNICA || hr.tipo == explorar::POSITIVA_PRIMEIRO) && hr.did == hdPend.did) {
+                        hdPositivas++;
+                        explor.adicionarEcu(hr.ecu);
+                        explor.adicionarMonitor(hr.ecu, hr.did, hr.tam);
+                        for (int i = 0; i < explor.numMonitor(); i++)
+                            if (explor.monEcu(i) == hr.ecu && explor.monDid(i) == hr.did) explor.monRespostas(i)++;
+                        if (hr.tipo == explorar::POSITIVA_PRIMEIRO) {
+                            if (hr.ecu == 0x1D && hr.did == 0x2201) {
+                                rem.primeiro(m.data, hr.tam);
+                                remEcu = hr.ecu;
+                            }
+                            // resposta em vários quadros: manda o controle de fluxo (continue, sem limite, sem pausa)
+                            twai_message_t fc;
+                            memset(&fc, 0, sizeof fc);
+                            fc.extd = 1;
+                            fc.identifier = explorar::idPedido(hr.ecu);
+                            fc.data_length_code = 8;
+                            explorar::montarFluxo(fc.data);
+                            if (twai_transmit(&fc, 0) == ESP_OK) registrarQuadro(agoraUs(), fc);
+                            else hdFalhasTx++;
+                            hdSegura = agora + 30;  // deixa os quadros seguintes chegarem antes do próximo pedido
+                        }
+                        hdPendAtivo = false;
+                    } else if (hr.tipo == explorar::NEGATIVA) {
+                        hdNegativas++;
+                        explor.adicionarEcu(hr.ecu);  // quem responde (mesmo negando) existe
+                        hdPendAtivo = false;
                     }
-                    hdPendAtivo = false;
-                } else if (hr.tipo == explorar::NEGATIVA) {
-                    hdNegativas++;
-                    explor.adicionarEcu(hr.ecu);  // quem responde (mesmo negando) existe
-                    hdPendAtivo = false;
                 }
             }
-#endif
             const size_t n = formato::formatarQuadro(buf, t, m.identifier, m.extd, m.rtr, m.data_length_code, m.data);
             if (xMessageBufferSend(anel, buf, n, 0) == n) {
                 quadrosTotal++;
@@ -435,7 +492,7 @@ static void tarefaCan(void*) {
                 hdPendAtivo = false;
             }
             if (pode && !hdDesligarPedido && !hdPendAtivo && (int32_t)(agora - hdProx) >= 0 && (int32_t)(agora - hdSegura) >= 0) {
-                hdProx = agora + 80;  // ~12 pedidos Honda por segundo
+                hdProx = agora + hdIntervaloMs;  // intervalo configurável (padrão 50 ms)
                 explorar::Pedido pd;
                 twai_message_t q;
                 memset(&q, 0, sizeof q);
@@ -675,30 +732,21 @@ static bool temI2c(uint8_t endereco) {
     return Wire.endTransmission() == 0;
 }
 
-// Ladrilhos 8x8 (um byte por coluna, bit 0 = linha de cima) do símbolo de grau, em 3 ladrilhos de altura
-static uint8_t LADRILHO_GRAU[8] = {0x00, 0x3C, 0x42, 0x42, 0x42, 0x42, 0x3C, 0x00};
-static uint8_t LADRILHO_VAZIO[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-
-// Linhas 0 a 2: "P 101° 35" com letras de 16x24 px.
-// Colunas (em ladrilhos): marcha 0-1, temperatura 3-8, grau 9, número da marca 11-14.
-static void linhaTopo(char marcha, bool aguaOk, int agua, unsigned marcas) {
+// Linhas 0 e 1: "D 101/ 85  35" (marcha, água, ATF, marca) com letras de 8x16 px.
+static void linhaTopo(char marcha, bool aguaOk, int agua, bool atfOk, int atf, unsigned marcas) {
     char b[24];
-    char t[6];
+    char t[6], a[6];
     if (aguaOk) snprintf(t, sizeof t, "%3d", agua);
     else snprintf(t, sizeof t, "---");
-    snprintf(b, sizeof b, "%c|%s|%2u", marcha ? marcha : '-', t, marcas > 99 ? 99u : marcas);
+    if (atfOk) snprintf(a, sizeof a, "%3d", atf);
+    else snprintf(a, sizeof a, "---");
+    snprintf(b, sizeof b, "%c %s/%s  %2u", marcha ? marcha : '-', t, a, marcas > 99 ? 99u : marcas);
     if (strcmp(b, ultimoTopo) == 0) return;
     strcpy(ultimoTopo, b);
-    oled.setFont(u8x8_font_profont29_2x3_r);
-    char um[2] = {marcha ? marcha : '-', 0};
-    oled.drawString(0, 0, um);
-    oled.drawString(3, 0, t);
-    char m[4];
-    snprintf(m, sizeof m, "%2u", marcas > 99 ? 99u : marcas);
-    oled.drawString(11, 0, m);
-    oled.drawTile(9, 0, 1, LADRILHO_GRAU);
-    oled.drawTile(9, 1, 1, LADRILHO_VAZIO);
-    oled.drawTile(9, 2, 1, LADRILHO_VAZIO);
+    char l[20];
+    snprintf(l, sizeof l, "%-16.16s", b);
+    oled.setFont(u8x8_font_8x13B_1x2_r);
+    oled.drawString(0, 0, l);
 }
 
 static bool telaPrincipal = false;
@@ -711,10 +759,11 @@ static void atualizarTela(uint32_t fps, char marcha) {
         telaPrincipal = true;
     }
     char b[24];
-    // 0-2: marcha estimada, temperatura da água e número da marca
+    // 0-1: marcha, temperatura da água, temperatura do ATF e número da marca
     const uint32_t agora = millis();
     const bool aguaOk = (msAgua != 0 && agora - msAgua < SINAL_VALIDO_MS);
-    linhaTopo(marcha, aguaOk, (int)sinalAgua - 40, (unsigned)marcas);
+    const bool atfOk = (msCambio != 0 && agora - msCambio < 3000 && cbAtf > -30 && cbAtf < 160);
+    linhaTopo(marcha, aguaOk, (int)sinalAgua - 40, atfOk, (int)cbAtf, (unsigned)marcas);
     // 3: data e hora com segundos
     if (horaValida) {
         formato::Data d;
@@ -780,6 +829,12 @@ static void tratarComando(const char* c) {
     } else if (c[0] == 'O' && c[1] == '0') {
         obdDesligarPedido = true;
         Serial.println("OK: consultas OBD serao desligadas (so escuta ate reiniciar)");
+    } else if (c[0] == 'R' && c[1] >= '0' && c[1] <= '9') {
+        int ms = atoi(c + 1);
+        if (ms < 30) ms = 30;
+        if (ms > 300) ms = 300;
+        hdIntervaloMs = (uint32_t)ms;
+        Serial.printf("OK: intervalo entre pedidos Honda = %d ms\n", ms);
     } else if (c[0] == 'H' && c[1] == '0') {
         hdDesligarPedido = true;
         Serial.println("OK: exploracao Honda (servico 22) desligada; consultas OBD padrao continuam");
@@ -804,7 +859,13 @@ static void tratarComando(const char* c) {
         Serial.printf("HONDA %s varredura=%d%% ecus=%d env=%u positivas=%u negativas=%u sem_resp=%u falhas_tx=%u monitor=%d\n",
                       hdDesligarPedido ? "desligada" : "ligada", explor.percentual(), explor.numEcus(), (unsigned)hdEnviados,
                       (unsigned)hdPositivas, (unsigned)hdNegativas, (unsigned)hdSemResp, (unsigned)hdFalhasTx, explor.numMonitor());
+        Serial.printf("CAMBIO marcha=%u entrada=%u saida=%u motor=%u atf=%d desvio=%s%d.%d%% pico=%d.%d%% eventos=%u blocos=%u intervalo=%ums\n",
+                      (unsigned)cbMarcha, (unsigned)cbEntrada, (unsigned)cbSaida, (unsigned)cbMotor, (int)cbAtf, cbDesvioOk ? "" : "(inv)",
+                      (int)cbDesvio / 10, (int)abs((int)cbDesvio % 10), (int)cbPico / 10, (int)abs((int)cbPico % 10), (unsigned)cbEventos,
+                      (unsigned)cbBlocos, (unsigned)hdIntervaloMs);
         for (int i = 0; i < explor.numEcus(); i++) Serial.printf("  ECU %02X responde\n", explor.ecu(i));
+        static uint8_t cicloLista = 0;
+        if (explor.emVarredura() || (cicloLista++ % 6) == 0)  // no modo monitor a lista sai a cada 30 s
         for (int i = 0; i < explor.numMonitor(); i++)
             Serial.printf("  DID %02X:%04X tam=%u pedidos=%u respostas=%u\n", explor.monEcu(i), explor.monDid(i),
                           (unsigned)explor.monTam(i), (unsigned)explor.monPedidos(i), (unsigned)explor.monRespostas(i));
@@ -825,7 +886,10 @@ void setup() {
     pinMode(PIN_SO_ESCUTA, INPUT_PULLUP);
     Serial.begin(115200);
     delay(200);
-    Serial.println("\nCRV Logger v" VERSAO " (escuta + consultas OBD padrao + exploracao Honda)");
+    Serial.println("\nCRV Logger v" VERSAO " (escuta + consultas OBD padrao + leitura Honda do cambio)");
+#if HONDA_EXPLORAR && !HONDA_VARREDURA
+    explor.modoMonitor();
+#endif
 
     Wire.begin(PIN_SDA, PIN_SCL);
     Wire.setClock(400000);
@@ -933,6 +997,8 @@ void loop() {
                         agora - msVel < SINAL_VALIDO_MS && agora - msRpm < SINAL_VALIDO_MS;
         marcha = ok ? formato::marchaEstimada(estMarcha, sinalSeletor, (float)sinalRpm, sinalVel / 100.0f, agora) : 0;
         if (!ok) estMarcha.atual = estMarcha.candidata = 0;
+        // marcha real do câmbio (leitura Honda), quando recente e em D
+        if (msCambio != 0 && agora - msCambio < 2000 && cbMarcha >= 1 && cbMarcha <= 5) marcha = (char)('0' + cbMarcha);
     }
     if (temOled && millis() - ultimaTela >= 250) {
         ultimaTela = millis();

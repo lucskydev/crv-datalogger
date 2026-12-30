@@ -26,14 +26,14 @@ O RTC vem sem hora. Com o ESP32 no USB do notebook:
 O script envia `T<epoch>` (hora UTC do notebook). A tela mostra a hora local (fuso `FUSO_SEG`, padrão -3 h, em `platformio.ini`). A pilha do DS3231 guarda a hora com o aparelho desligado; só precisa repetir se a tela mostrar "HORA INVALIDA".
 
 ## Tela (OLED 128x64)
-    4 101° 35            (letras grandes, 16x24 px, linhas 1 a 3)
+    4 101/ 85  35        (marcha, água, ATF e marca; letras 8x16 px, linhas 1 e 2)
     26/12 15:50:41
     CAN 1498 fps H73
     SD: Ok - 120 MB
     26154722.log
-    E:+99 OBD:1 v0.4
+    E:+99 OBD:1 v0.5
 
-- **Letras grandes:** marcha estimada, temperatura do líquido de arrefecimento (°C) e número da marca do botão (até 99). Em P, R e N mostra a letra; parado em D, `D`; sem dado confiável, `-`. Se o carro não estiver mandando a temperatura, ela aparece como `---`.
+- **Primeira linha:** marcha, temperatura do líquido de arrefecimento (°C), `/`, temperatura do ATF (°C) e número da marca do botão (até 99). Marcha: com a leitura Honda ativa mostra a **marcha real do câmbio** (1 a 5); sem ela, a estimada (P, R, N, D ou 1-5). `---` quando o dado não chega (ATF só aparece com a leitura Honda).
 - Data e hora locais **com segundos**. Sem hora válida mostra `SEM HORA`.
 - Na linha do CAN, `H73` é o andamento (em %) da varredura Honda; `H**` quando terminou. Não aparece se a exploração está desligada.
 - Estado do cartão e **tamanho do arquivo atual**, nome do arquivo (ou `aguardando CAN`).
@@ -54,7 +54,15 @@ Além de gravar tudo o que passa, o logger pergunta ao carro, 10 vezes por segun
 - Testes no PC: `g++ -std=c++11 -Wall -Wextra -I src test/test_obd.cpp src/obd.cpp -o /tmp/test_obd && /tmp/test_obd`.
 - **Primeiro teste: carro parado**, chave em ON (e depois motor ligado), com o notebook no serial (115200). Confirme que aparecem respostas e que `OBD:X` não aparece.
 
-## Exploração Honda (a partir da 0.4)
+## Leitura Honda do câmbio e patinação (a partir da 0.5)
+A varredura de DIDs terminou (ECUs 11 e 1D, `2000-27FF`: 28 DIDs no motor, 21 no câmbio). A 0.5 só lê esses 49 DIDs (`-DHONDA_VARREDURA=1` volta a varrer).
+- **Ritmo:** 1 pedido a cada 50 ms (20/s), 4 de cada 5 nos blocos rápidos (`1D:2201`, `1D:2221`, `11:2610`, `11:2612`, ~4 vezes por segundo cada) e 1 de cada 5 nos 45 restantes (cada um a cada ~11 s). Serial `R<ms>` muda o intervalo (30 a 300), por exemplo `R80`.
+- **Remontagem:** a resposta do `2201` (39 bytes) é remontada no firmware. Campos usados (ver doc `crv-blocos-honda-decodificados`): marcha real (byte 28), rotação de entrada (11-12), saída (9-10), motor (7-8), ATF = byte 26 - 40.
+- **Patinação:** com a marcha real em 1-5 e saída ≥ 300 rpm, compara entrada/saída com a relação de cada marcha (2,786 / 1,684 / 1,128 / 0,773 / 0,592). Ignora 1 s depois de trocar de marcha. Se o desvio passar de **3,0% por 500 ms** grava um quadro sintético no `.LOG`, **ID `7F0`** (11 bits): `byte0` 1 = início, 2 = fim; `byte1` marcha; `byte2-3` desvio atual e `byte4-5` pico (int16 big-endian, em 0,1%); `byte6-7` rotação de entrada. O evento termina quando volta a 2,0%.
+- **Serial (`?`):** linha `CAMBIO marcha= entrada= saida= motor= atf= desvio= pico= eventos= blocos= intervalo=`; a lista de DIDs sai a cada 30 s.
+- A patinação do conversor de torque não é avaliada (a entrada fica abaixo do motor quando ele desliza; o bit de travamento ainda não foi achado).
+
+## Exploração Honda (0.4)
 Para descobrir dados que o ELM327 comum não mostra (rotação de entrada e saída do câmbio, embreagem do AWD, rodas, temperaturas), o logger faz **leituras do serviço 22** (`03 22 <DID hi> <DID lo>`, só leitura) às ECUs, em endereçamento físico (`18DA<ecu>F1`, resposta `18DAF1<ecu>`), e grava todos os pedidos e respostas no `.LOG`.
 
 1. **Varredura:** DIDs `2000` a `27FF` de cada ECU que responde (começa com `11` motor e `1D` câmbio). Respostas negativas (`7F 22 31`) são normais e curtas; cada resposta positiva coloca o DID na lista do monitor.
