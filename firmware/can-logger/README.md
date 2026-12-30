@@ -63,6 +63,9 @@ A varredura de DIDs terminou (ECUs 11 e 1D, `2000-27FF`: 28 DIDs no motor, 21 no
 - **Serial (`?`):** linha `CAMBIO marcha= entrada= saida= motor= atf= desvio= pico= eventos= blocos= intervalo=`; a lista de DIDs sai a cada 30 s.
 - A patinação do conversor de torque não é avaliada (a entrada fica abaixo do motor quando ele desliza; o bit de travamento ainda não foi achado).
 
+## Estado no cartão (a partir da 0.5.2)
+O mesmo bloco de estado que sai na serial a cada 5 s (`v0.5.2 hora_utc=...`, `CAN`, `OBD`, `HONDA`, `CAMBIO`, lista de DIDs e PIDs) é anexado a cada **30 s** em `ESTADO.TXT` no cartão, com um cabeçalho `# AAAA-MM-DD HH:MM:SS hora_local arq=<arquivo .LOG>`. Assim não é preciso notebook nem o `serial-log.py` na viagem. O `.LOG` continua sendo a fonte principal; o `ESTADO.TXT` serve para conferir contadores (`sem_resp`, `arb_perdidas`, `perdas_hw`, `erros_sd`) e o resumo do câmbio.
+
 ## Exploração Honda (0.4)
 Para descobrir dados que o ELM327 comum não mostra (rotação de entrada e saída do câmbio, embreagem do AWD, rodas, temperaturas), o logger faz **leituras do serviço 22** (`03 22 <DID hi> <DID lo>`, só leitura) às ECUs, em endereçamento físico (`18DA<ecu>F1`, resposta `18DAF1<ecu>`), e grava todos os pedidos e respostas no `.LOG`.
 

@@ -23,10 +23,11 @@
 #include "freertos/message_buffer.h"
 #include "freertos/queue.h"
 #include "formato.h"
+#include <stdarg.h>
 #include "explorar.h"
 #include "obd.h"
 
-#define VERSAO "0.5.1"
+#define VERSAO "0.5.2"
 #define VERSAO_TELA "v0.5"
 
 #ifndef CAN_TX
@@ -826,6 +827,47 @@ static void atualizarTela(uint32_t fps, char marcha) {
 static char cmd[24];
 static size_t nCmd = 0;
 
+// Saída do bloco de estado: vai para a serial e, a cada 30 s, também para /sd/ESTADO.TXT (para analisar sem o notebook)
+static char estBuf[6144];
+static size_t estN = 0;
+static bool estCapturando = false;
+static void emitir(const char* fmt, ...) {
+    char tmp[256];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(tmp, sizeof tmp, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    Serial.write((const uint8_t*)tmp, (size_t)(n < (int)sizeof tmp ? n : sizeof tmp - 1));
+    if (estCapturando) {
+        const size_t k = (size_t)(n < (int)sizeof tmp ? n : sizeof tmp - 1);
+        if (estN + k < sizeof estBuf) {
+            memcpy(estBuf + estN, tmp, k);
+            estN += k;
+        }
+    }
+}
+
+static void gravarEstadoSd() {
+    if (!sdOk || estN == 0) return;
+    char local[24];
+    if (horaValida) {
+        formato::Data d;
+        formato::dataDeEpoch(epochLocal(agoraUs()), d);
+        snprintf(local, sizeof local, "%04d-%02u-%02u %02u:%02u:%02u", d.ano, d.mes, d.dia, d.hora, d.minuto, d.segundo);
+    } else {
+        snprintf(local, sizeof local, "sem-hora");
+    }
+    FILE* f = fopen("/sd/ESTADO.TXT", "a");
+    if (!f) {
+        sdErros++;
+        return;
+    }
+    fprintf(f, "# %s hora_local arq=%s\n", local, nomeArq[0] ? nomeArq : "-");
+    fwrite(estBuf, 1, estN, f);
+    fclose(f);
+}
+
 static void tratarComando(const char* c) {
     uint32_t e;
     if (c[0] == 'T') {
@@ -850,7 +892,7 @@ static void tratarComando(const char* c) {
     } else if (c[0] == '?') {
         formato::Data d;
         formato::dataDeEpoch((uint32_t)(agoraUs() / 1000000ULL), d);
-        Serial.printf("v" VERSAO " hora_utc=%04d-%02u-%02u %02u:%02u:%02u valida=%d can=%d sd=%d arq=%s tam=%u quadros=%u "
+        emitir("v" VERSAO " hora_utc=%04d-%02u-%02u %02u:%02u:%02u valida=%d can=%d sd=%d arq=%s tam=%u quadros=%u "
                       "perdas_buf=%u perdas_hw=%u erros_sd=%u marcas=%u agua=%d seletor=%02X rpm=%u kmh=%.1f\n",
                       d.ano, d.mes, d.dia, d.hora, d.minuto, d.segundo, (int)horaValida, (int)canOk, (int)sdOk,
                       nomeArq[0] ? nomeArq : "-", (unsigned)tamanhoArq, (unsigned)quadrosTotal, (unsigned)perdasAnel,
@@ -858,33 +900,33 @@ static void tratarComando(const char* c) {
                       (unsigned)sinalRpm, sinalVel / 100.0f);
         twai_status_info_t cst;
         if (twai_get_status_info(&cst) == ESP_OK)
-            Serial.printf("CAN estado=%d tx_err=%u rx_err=%u falhas_tx=%u arb_perdidas=%u erros_bus=%u fila_tx=%u\n", (int)cst.state,
+            emitir("CAN estado=%d tx_err=%u rx_err=%u falhas_tx=%u arb_perdidas=%u erros_bus=%u fila_tx=%u\n", (int)cst.state,
                           (unsigned)cst.tx_error_counter, (unsigned)cst.rx_error_counter, (unsigned)cst.tx_failed_count,
                           (unsigned)cst.arb_lost_count, (unsigned)cst.bus_error_count, (unsigned)cst.msgs_to_tx);
-        Serial.printf("OBD estado=%u env=%u resp=%u (motor %u, 1D %u) sem_resp=%u falhas_tx=%u%s%s\n", (unsigned)obdEstado,
+        emitir("OBD estado=%u env=%u resp=%u (motor %u, 1D %u) sem_resp=%u falhas_tx=%u%s%s\n", (unsigned)obdEstado,
                       (unsigned)obdEnviados, (unsigned)obdRespostas, (unsigned)obdRespEcu11, (unsigned)obdRespEcu1D,
                       (unsigned)obdTimeouts, (unsigned)obdFalhasTx, obdMotivo[0] ? " motivo=" : "", obdMotivo);
 #if HONDA_EXPLORAR
-        Serial.printf("HONDA %s varredura=%d%% ecus=%d env=%u positivas=%u negativas=%u sem_resp=%u falhas_tx=%u monitor=%d\n",
+        emitir("HONDA %s varredura=%d%% ecus=%d env=%u positivas=%u negativas=%u sem_resp=%u falhas_tx=%u monitor=%d\n",
                       hdDesligarPedido ? "desligada" : "ligada", explor.percentual(), explor.numEcus(), (unsigned)hdEnviados,
                       (unsigned)hdPositivas, (unsigned)hdNegativas, (unsigned)hdSemResp, (unsigned)hdFalhasTx, explor.numMonitor());
-        Serial.printf("CAMBIO marcha=%u entrada=%u saida=%u motor=%u atf=%d desvio=%s%d.%d%% pico=%d.%d%% eventos=%u blocos=%u intervalo=%ums\n",
+        emitir("CAMBIO marcha=%u entrada=%u saida=%u motor=%u atf=%d desvio=%s%d.%d%% pico=%d.%d%% eventos=%u blocos=%u intervalo=%ums\n",
                       (unsigned)cbMarcha, (unsigned)cbEntrada, (unsigned)cbSaida, (unsigned)cbMotor, (int)cbAtf, cbDesvioOk ? "" : "(inv)",
                       (int)cbDesvio / 10, (int)abs((int)cbDesvio % 10), (int)cbPico / 10, (int)abs((int)cbPico % 10), (unsigned)cbEventos,
                       (unsigned)cbBlocos, (unsigned)hdIntervaloMs);
-        for (int i = 0; i < explor.numEcus(); i++) Serial.printf("  ECU %02X responde\n", explor.ecu(i));
+        for (int i = 0; i < explor.numEcus(); i++) emitir("  ECU %02X responde\n", explor.ecu(i));
         static uint8_t cicloLista = 0;
         if (explor.emVarredura() || (cicloLista++ % 6) == 0)  // no modo monitor a lista sai a cada 30 s
         for (int i = 0; i < explor.numMonitor(); i++)
-            Serial.printf("  DID %02X:%04X tam=%u pedidos=%u respostas=%u\n", explor.monEcu(i), explor.monDid(i),
+            emitir("  DID %02X:%04X tam=%u pedidos=%u respostas=%u\n", explor.monEcu(i), explor.monDid(i),
                           (unsigned)explor.monTam(i), (unsigned)explor.monPedidos(i), (unsigned)explor.monRespostas(i));
 #endif
         static const uint8_t PIDS[] = {0x05, 0x04, 0x11, 0x49, 0x4A, 0x0B, 0x10, 0x06, 0x34, 0x0E, 0x0F, 0x42, 0x33, 0x3C, 0x1F, 0x0C, 0x0D};
         for (uint8_t pid : PIDS) {
             if (!obdPedidos[pid]) continue;
-            Serial.printf("  PID %02X: pedidos=%u respostas=%u", pid, (unsigned)obdPedidos[pid], (unsigned)obdRecebidos[pid]);
-            if (obdMs[pid]) Serial.printf(" ultimo=%.2f (ha %u ms)", obdValor[pid], (unsigned)(millis() - obdMs[pid]));
-            Serial.println();
+            emitir("  PID %02X: pedidos=%u respostas=%u", pid, (unsigned)obdPedidos[pid], (unsigned)obdRecebidos[pid]);
+            if (obdMs[pid]) emitir(" ultimo=%.2f (ha %u ms)", obdValor[pid], (unsigned)(millis() - obdMs[pid]));
+            emitir("\n");
         }
     }
 }
@@ -997,7 +1039,15 @@ void loop() {
     }
     if (millis() - ultimoStatus >= 5000) {
         ultimoStatus = millis();
+        static uint32_t ultimoEstadoSd = 0;
+        estCapturando = sdOk && millis() - ultimoEstadoSd >= 30000;
+        estN = 0;
         tratarComando("?");
+        if (estCapturando) {
+            gravarEstadoSd();
+            ultimoEstadoSd = millis();
+            estCapturando = false;
+        }
     }
     if (millis() - ultimaMarcha >= 50) {
         ultimaMarcha = millis();
