@@ -403,6 +403,7 @@ static void tarefaCan(void*) {
                     }
                 }
             }
+#endif
             const size_t n = formato::formatarQuadro(buf, t, m.identifier, m.extd, m.rtr, m.data_length_code, m.data);
             if (xMessageBufferSend(anel, buf, n, 0) == n) {
                 quadrosTotal++;
